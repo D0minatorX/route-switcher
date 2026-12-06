@@ -1,0 +1,18 @@
+[package]
+name = "route-switcher"
+version = "0.3.1"
+edition.workspace = true
+
+[dependencies]
+gio-unix = "0.22"
+tempfile.workspace = true
+route-switcher-core.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_20"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+semver = "1"
+sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

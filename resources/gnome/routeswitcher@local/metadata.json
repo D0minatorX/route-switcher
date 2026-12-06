@@ -1,0 +1,7 @@
+{
+  "uuid": "routeswitcher@local",
+  "name": "Route Switcher Speed",
+  "description": "Native themed top-bar speed indicator for Route Switcher. Click to open the app; choose download or upload in the app's Appearance menu. All traffic measurement runs in the Rust application.",
+  "shell-version": ["51"],
+  "version": 1
+}

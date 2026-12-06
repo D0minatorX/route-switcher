@@ -1,0 +1,6 @@
+/target/
+/dist/
+/previews/
+*.next
+*.zip
+*.sha256

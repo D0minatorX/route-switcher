@@ -1,0 +1,10 @@
+[package]
+name = "route-switcher-install"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
