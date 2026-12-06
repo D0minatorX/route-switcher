@@ -1,12 +1,28 @@
-# Route Switcher
+<p align="center">
+  <img src="assets/icons/hicolor/128x128/apps/local.routeswitcher.App.png" width="72" alt="Route Switcher icon">
+</p>
 
-### Your connections. Your choice.
+<h1 align="center">Route Switcher</h1>
+<p align="center"><strong>Wi-Fi for internet. Ethernet for your LAN.</strong><br>Swap them whenever you want.</p>
 
-A native Rust app for Linux that puts you in control of your internet route—while keeping your other connections available for local devices and games.
+<p align="center">
+  <a href="https://github.com/D0minatorX/route-switcher/releases/latest"><img src="https://img.shields.io/github/v/release/D0minatorX/route-switcher?color=77cf91&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/built_with-Rust-dea584" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/platform-Linux-77cf91" alt="Linux">
+</p>
 
-![Connection overview](docs/connection-overview.png)
+A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.1.**
 
-**Version 0.0.1** · [Download](https://github.com/D0minatorX/route-switcher/releases/latest) · [Full guide](docs/guide.md)
+<p align="center"><a href="https://github.com/D0minatorX/route-switcher/releases/latest"><strong>↓ Download for Linux</strong></a> · <a href="docs/guide.md">Full guide</a> · <a href="https://github.com/D0minatorX/route-switcher/issues">Report a bug / suggest a feature</a></p>
+
+![Animated connection flow preview](docs/connection-flow.gif)
+
+<details>
+<summary>See the full app</summary>
+
+![Route Switcher desktop app](docs/connection-overview.png)
+
+</details>
 
 ## ✨ What it does
 
@@ -48,3 +64,7 @@ cargo build --workspace --release --locked
 ```
 
 [Build, installation and troubleshooting details →](docs/guide.md)
+
+---
+
+Built for the small networking problem that gets in the way of a good game. If Route Switcher helps you, **[give it a star](https://github.com/D0minatorX/route-switcher)** or share it with a friend who uses both Wi-Fi and Ethernet. [Contributions welcome.](CONTRIBUTING.md)

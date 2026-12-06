@@ -1,0 +1,36 @@
+name: Bug report
+description: Help us fix something that does not work as expected.
+title: "[Bug] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Explain what you expected and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Route Switcher version
+      placeholder: "0.0.1"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Linux distribution and desktop version
+      placeholder: "Distribution, GNOME/KDE version, Wayland/X11"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Screenshots or diagnostic details
+      description: Remove personal addresses, Wi-Fi names and credentials before sharing.

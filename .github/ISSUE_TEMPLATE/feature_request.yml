@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a way to make your networking setup easier.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: usecase
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: Describe the behavior you want. Sketches and examples are welcome.
+    validations:
+      required: true
