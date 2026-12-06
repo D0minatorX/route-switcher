@@ -20,3 +20,11 @@ Periodic-refresh fix: a GTK regression test reproduced the former automatic-refr
 Tray-settings discoverability: the native smoke locates the labeled Tray settings button beside Profiles, opens its popover, verifies the installer and both download/upload choices, and exports tray-settings.png.
 
 Version 0.0.1: Settings exposes the installed app version and GitHub release checks. Tests cover stable-only semantic version ordering, exact repository/architecture asset selection, checksum rejection, wrong ELF architecture, preservation on failure, atomic native replacement and executable permissions. Native smoke checks the Settings version and update button, and ensures preview mode does not contact GitHub. A separately invoked network test verifies the published release download and launches its verified executable in a temporary directory with --version; it does not change the installed app.
+
+## Public release and repository audit
+
+The public unauthenticated GitHub API reports stable v0.0.1 with the Linux app, portable ZIP and SHA256SUMS assets. The release-download integration test passed again, verifying the standalone executable and running --version. The publicly downloaded portable ZIP matched its GitHub SHA-256 digest, passed ZIP integrity checks and installed all three native binaries into a temporary staging root with identical bytes. All 102 default unit tests passed again. No live routing or privileged system files were changed.
+
+The README now embeds the social card directly. Its release badge is stored in this repository, matches the Cargo app version, and links to the real release; it no longer depends on the external service that returned the earlier no-releases image. Local README/guide links and image paths were checked. Native UI behavior is unchanged by these documentation corrections.
+
+The public GitHub page was checked in a logged-out browser: the banner loaded at 1280×640, the local release badge loaded at 105×24 and displayed v0.0.1, and the sidebar showed Route Switcher 0.0.1 as the latest release.
