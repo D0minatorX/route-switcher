@@ -1,12 +1,9 @@
-<p align="center">
-  <img src="assets/icons/hicolor/128x128/apps/local.routeswitcher.App.png" width="72" alt="Route Switcher icon">
-</p>
+# Route Switcher
 
-<h1 align="center">Route Switcher</h1>
-<p align="center"><strong>Wi-Fi for internet. Ethernet for your LAN.</strong><br>Swap them whenever you want.</p>
+![Route Switcher — Wi-Fi for internet. Ethernet for your LAN.](docs/social-preview.png)
 
 <p align="center">
-  <a href="https://github.com/D0minatorX/route-switcher/releases/latest"><img src="https://img.shields.io/github/v/release/D0minatorX/route-switcher?color=77cf91&label=release" alt="Latest release"></a>
+  <a href="https://github.com/D0minatorX/route-switcher/releases/latest"><img src="docs/release-badge.svg" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/built_with-Rust-dea584" alt="Built with Rust">
   <img src="https://img.shields.io/badge/platform-Linux-77cf91" alt="Linux">
 </p>
@@ -60,6 +57,8 @@ VPN LAN access depends on your VPN settings. Combining links does not guarantee 
 With Rust and the GTK/libadwaita development packages installed:
 
 ```sh
+git clone https://github.com/D0minatorX/route-switcher.git
+cd route-switcher
 cargo build --workspace --release --locked
 ```
 
