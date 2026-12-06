@@ -86,7 +86,7 @@ Rounded connection pills use the system accent and the app’s light or black ap
 
 ## Validation
 
-After cleanup, all 99 Rust tests passed (93 default and six isolated GTK checks). See [verification](docs/verification.md).
+After cleanup, all 99 Rust tests passed (93 default and six isolated GTK checks). See [verification](verification.md).
 
 The Rust suite covers settings persistence and recovery, effective routing observations, helper validation, flow geometry, and installer staging. Run `cargo test --workspace --all-targets --release --locked` and `cargo clippy --workspace --all-targets --release --locked -- -D warnings`. Six additional GTK tests require a private display and can be run with `cargo test --release -p route-switcher -- --ignored --nocapture`.
 
