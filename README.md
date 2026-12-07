@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/platform-Linux-77cf91" alt="Linux">
 </p>
 
-A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.1.**
+A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.2.**
 
 <p align="center"><a href="https://github.com/D0minatorX/route-switcher/releases/latest"><strong>↓ Download for Linux</strong></a> · <a href="docs/guide.md">Full guide</a> · <a href="https://github.com/D0minatorX/route-switcher/issues">Report a bug / suggest a feature</a></p>
 

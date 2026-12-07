@@ -1,6 +1,7 @@
 // GNOME Shell UI bridge only. Measurement, formatting and settings live in Rust.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -14,6 +15,18 @@ const IFACE = 'local.routeswitcher.Speed';
 export default class RouteSwitcherSpeed extends Extension {
     enable() {
         this._cancel = new Gio.Cancellable();
+        // The panel is loaded at login independently of the GTK application.
+        // Start its Rust sampler without presenting a window.
+        try {
+            const desktop = Gio.DesktopAppInfo.new(`${BUS}.desktop`);
+            const command = desktop?.get_commandline();
+            if (command) {
+                const [, argv] = GLib.shell_parse_argv(command);
+                Gio.Subprocess.new([...argv.filter(arg => !/^%[fFuUdDnNickvm]$/.test(arg)), '--background'], Gio.SubprocessFlags.NONE);
+            }
+        } catch (e) {
+            console.error(`Route Switcher startup: ${e.message}`);
+        }
         this._button = new PanelMenu.Button(0.0, 'Route Switcher speed', true);
         const box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._icon = new St.Icon({icon_name: 'go-down-symbolic', style_class: 'system-status-icon'});

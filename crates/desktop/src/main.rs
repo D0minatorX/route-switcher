@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Default)]
 struct Options {
     demo: bool,
+    background: bool,
     theme: Theme,
     smoke: bool,
     output: Option<PathBuf>,
@@ -37,13 +38,14 @@ impl Theme {
         }
     }
 }
-const HELP: &str = "Usage: route-switcher [--demo] [--theme system|light|dark] [--smoke-test] [--snapshot-dir PATH]\n\n--demo          Preview sample connections with all mutations blocked\n--smoke-test    Check native screens and motion in demo mode, then quit\n--snapshot-dir  Export native demo screenshots and quit\n--install-panel Install and enable the native GNOME speed indicator\n--version       Print the release version";
+const HELP: &str = "Usage: route-switcher [--demo] [--theme system|light|dark] [--smoke-test] [--snapshot-dir PATH]\n\n--background    Start the speed monitor without opening a window\n--demo          Preview sample connections with all mutations blocked\n--smoke-test    Check native screens and motion in demo mode, then quit\n--snapshot-dir  Export native demo screenshots and quit\n--install-panel Install and enable the native GNOME speed indicator\n--version       Print the release version";
 fn parse(args: Vec<std::ffi::OsString>) -> Result<Options, String> {
     let mut args = args.into_iter();
     let mut opts = Options::default();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--demo") => opts.demo = true,
+            Some("--background") => opts.background = true,
             Some("--smoke-test") => opts.smoke = true,
             Some("--theme") => {
                 opts.theme = match args.next().as_deref().and_then(|v| v.to_str()) {
@@ -148,7 +150,13 @@ fn main() -> glib::ExitCode {
                 Err(e) => ui.notice(&format!("Speed indicator unavailable: {e}")),
             }
         }
-        ui.win.present();
+        if !opts.background {
+            ui.win.present();
+        } else {
+            // Keep startup alive while GNOME attaches to the exported object.
+            let hold = app.hold();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(30), move || drop(hold));
+        }
         ui.refresh();
         if opts.smoke || opts.output.is_some() {
             smoke::start(&ui, app, opts.output.clone(), failure.clone());
