@@ -154,10 +154,22 @@ fn download(release: &Release) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-pub fn install(release: &Release) -> Result<(), String> {
+pub fn install(release: &Release) -> Result<std::path::PathBuf, String> {
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
+    validate_running_target(&target)?;
     let bytes = download(release)?;
-    replace_verified(&target, &bytes, &release.digest)
+    replace_verified(&target, &bytes, &release.digest)?;
+    Ok(target)
+}
+
+fn validate_running_target(target: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(
+            "The app executable was replaced or moved while this window was open. Quit Route Switcher completely and reopen it from Applications before checking for updates again.".into(),
+        ),
+        Err(e) => Err(format!("Cannot inspect the installed app: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +192,15 @@ mod tests {
             .unwrap();
         assert!(result.status.success());
         assert!(String::from_utf8_lossy(&result.stdout).contains(&release.version));
+    }
+    #[test]
+    fn replaced_running_executable_requests_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("app (deleted)");
+        let error = validate_running_target(&target).unwrap_err();
+        assert!(error.contains("Quit Route Switcher completely"));
+        std::fs::write(&target, b"present").unwrap();
+        assert!(validate_running_target(&target).is_ok());
     }
     #[test]
     fn accepts_only_newer_stable_release_with_verified_native_asset() {

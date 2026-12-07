@@ -42,7 +42,7 @@ For a system-wide installation, run this from the extracted folder and authentic
 pkexec "$(realpath dist/route-switcher-install)" --source "$(realpath dist)"
 ```
 
-**Updates:** open **Settings → Check for updates**. User-owned installs update in place with checksum verification; system-wide installs use the release bundle and installer. Close and reopen after updating. Your saved profiles stay in place.
+**Updates:** open **Settings → Check for updates**. User-owned installs update in place with checksum verification; system-wide installs use the release bundle and installer. The app restarts automatically after updating. Your saved profiles stay in place.
 
 **Speed indicator:** open **Tray settings** beside **Profiles**. Choose Download or Upload and install the indicator. A new GNOME extension needs one logout/login.
 

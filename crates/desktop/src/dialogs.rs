@@ -228,10 +228,14 @@ impl Ui {
             u.mutation(move |_| crate::updates::install(&release), move |_, result| {
                 let Some(output) = output.upgrade() else { return; };
                 match result {
-                    Ok(()) => {
-                        output.set_text("Update installed. Close and reopen Route Switcher to use the new version.");
+                    Ok(target) => {
+                        output.set_text("Update installed. Restarting Route Switcher…");
                         if let Some(action) = action.upgrade() { action.set_visible(false); }
                         if let Some(checker) = checker.upgrade() { checker.set_sensitive(false); }
+                        // Replace this process so the old D-Bus owner cannot capture the launch.
+                        use std::os::unix::process::CommandExt;
+                        let error = std::process::Command::new(target).exec();
+                        output.set_text(&format!("Update installed, but automatic restart failed: {error}. Quit and reopen Route Switcher."));
                     }
                     Err(e) => output.set_text(&e),
                 }
