@@ -39,6 +39,14 @@ try:
     subprocess.run([binary, '--background'], check=True, timeout=5)
     time.sleep(0.5)
     assert not visible(app.pid), 'Repeated background launch showed a window'
+    # The temporary caller disappears after attaching, exercising the same
+    # owner-loss path used when GNOME reloads or disconnects its panel.
+    subprocess.run([
+        'gdbus', 'call', '--session', '--dest', 'local.routeswitcher.App',
+        '--object-path', '/local/routeswitcher/Speed',
+        '--method', 'local.routeswitcher.Speed.AttachPanel'], check=True, timeout=5)
+    time.sleep(0.5)
+    assert not visible(app.pid), 'Panel owner disappearing showed a window'
     subprocess.run([binary], check=True, timeout=5)
     for _ in range(50):
         if visible(app.pid):
@@ -46,7 +54,7 @@ try:
         time.sleep(0.1)
     else:
         raise AssertionError('Explicit launch did not open a window')
-    print('PASS: initial and repeated background starts stay hidden; explicit launch opens the window')
+    print('PASS: background starts and panel disconnect stay hidden; explicit launch opens the window')
 finally:
     app.terminate()
     app.wait(timeout=5)

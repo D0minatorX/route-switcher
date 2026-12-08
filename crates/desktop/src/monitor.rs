@@ -288,12 +288,8 @@ impl Monitor {
         if let Some(w) = self.watch.take() {
             gio::bus_unwatch_name(w);
         }
-        // Make the window reachable if its panel disappears or is disabled.
-        if let Some(u) = self.ui.upgrade()
-            && !u.win.is_visible()
-        {
-            u.win.present();
-        }
+        // GNOME also detaches the panel during locking and extension reloads.
+        // Preserve window visibility; only explicit activation should open it.
         self.hold.take();
         self.publish();
     }
@@ -449,7 +445,26 @@ mod tests {
             ui.win.close();
             call("DetachPanel", None).await.unwrap();
             assert!(m.hold.borrow().is_none());
-            assert!(ui.win.is_visible());
+            assert!(
+                !ui.win.is_visible(),
+                "Panel disconnect must not open the window"
+            );
+            call("AttachPanel", None).await.unwrap();
+            assert!(m.hold.borrow().is_some());
+            assert!(
+                !ui.win.is_visible(),
+                "Panel reconnect must stay in the background"
+            );
+            call("Activate", None).await.unwrap();
+            assert!(
+                ui.win.is_visible(),
+                "Explicit activation must still open the window"
+            );
+            call("DetachPanel", None).await.unwrap();
+            assert!(
+                ui.win.is_visible(),
+                "Disconnect must preserve an already open window"
+            );
             ui.win.close();
         });
     }
