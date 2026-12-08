@@ -122,18 +122,35 @@ fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
         .application_id("local.routeswitcher.App")
         .flags(if opts.demo {
-            gio::ApplicationFlags::NON_UNIQUE
+            gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_COMMAND_LINE
         } else {
-            gio::ApplicationFlags::empty()
+            gio::ApplicationFlags::HANDLES_COMMAND_LINE
         })
         .build();
+    // Every invocation must carry its own intent to the primary instance.
+    // Otherwise a repeated --background launch becomes a normal activation.
+    let background = Rc::new(Cell::new(false));
+    let requested_background = background.clone();
+    app.connect_command_line(move |app, command| {
+        requested_background.set(command.arguments().iter().any(|arg| arg == "--background"));
+        app.activate();
+        requested_background.set(false);
+        glib::ExitCode::SUCCESS
+    });
+    let launch_args = if opts.background {
+        vec!["route-switcher", "--background"]
+    } else {
+        vec!["route-switcher"]
+    };
     let state: Rc<RefCell<Option<Rc<ui::Ui>>>> = Rc::default();
     let failed = Rc::new(Cell::new(false));
     let failure = failed.clone();
     let slot = state.clone();
     app.connect_activate(move |app| {
         if let Some(ui) = slot.borrow().as_ref() {
-            ui.win.present();
+            if !background.get() {
+                ui.win.present();
+            }
             return;
         }
         let svc = home
@@ -150,7 +167,7 @@ fn main() -> glib::ExitCode {
                 Err(e) => ui.notice(&format!("Speed indicator unavailable: {e}")),
             }
         }
-        if !opts.background {
+        if !background.get() {
             ui.win.present();
         } else {
             // Keep startup alive while GNOME attaches to the exported object.
@@ -165,7 +182,7 @@ fn main() -> glib::ExitCode {
     app.connect_shutdown(move |_| {
         state.take();
     });
-    let status = app.run_with_args(&["route-switcher"]);
+    let status = app.run_with_args(&launch_args);
     if failed.get() {
         glib::ExitCode::FAILURE
     } else {
