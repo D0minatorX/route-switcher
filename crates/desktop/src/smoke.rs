@@ -157,6 +157,13 @@ async fn exercise(ui: &Rc<Ui>, dir: Option<&Path>) -> Result<(), String> {
         "Verified VPN path or animation missing",
     )?;
     capture(&ui.win, dir, "dark-vpn").await?;
+    find_button(&ui.win, "Firewall")?.emit_clicked();
+    let firewall = visible(ui, "Firewall · UFW").await?;
+    find_button(&firewall, "Allow incoming")?;
+    find_button(&firewall, "Block incoming")?;
+    find_button(&firewall, "Load / refresh current rules…")?;
+    capture(&firewall, dir, "firewall").await?;
+    dismiss(ui, &firewall).await?;
     let restore = find_button(&ui.win, "Restore saved connection priorities")?;
     check(
         restore.ancestor(adw::HeaderBar::static_type()).is_some(),
@@ -174,7 +181,9 @@ async fn exercise(ui: &Rc<Ui>, dir: Option<&Path>) -> Result<(), String> {
         ui.direction.model().is_some_and(|m| m.n_items() == 2),
         "Missing download/upload choices",
     )?;
-    capture(&popover, dir, "tray-settings").await?;
+    // GtkPopover is a native surface; snapshot its content widget.
+    let content = popover.child().ok_or("Missing tray popover content")?;
+    capture(&content, dir, "tray-settings").await?;
     tray.popdown();
     pause(100).await;
     capture(&ui.flow.widget, dir, "flow-vpn").await?;

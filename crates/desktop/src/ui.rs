@@ -240,6 +240,8 @@ impl Ui {
             "Settings: updates and system helper",
         );
         header.pack_end(&setup);
+        let firewall = button("Firewall");
+        header.pack_start(&firewall);
         let toggle = gtk::ToggleButton::builder()
             .icon_name("dialog-information-symbolic")
             .tooltip_text("Show connection information")
@@ -490,6 +492,7 @@ impl Ui {
         for (b, f) in [
             (&refresh, Ui::refresh as fn(&Rc<Ui>)),
             (&setup, Ui::setup),
+            (&firewall, Ui::firewall),
             (&profiles, Ui::profiles),
             (&apps, Ui::apps),
             (&bond, Ui::bond),

@@ -58,6 +58,103 @@ fn reload_profiles(d: &adw::Dialog) -> impl FnOnce(&Rc<Ui>) + use<> {
     }
 }
 impl Ui {
+    pub fn firewall(self: &Rc<Self>) {
+        let u = self;
+        let (d, b) = sheet("Firewall · UFW", 680, 650);
+        u.guard(&b);
+        b.append(&label("Firewall · UFW", "title-2"));
+        b.append(&label("Manage incoming traffic from one IPv4 or IPv6 address. UFW must already be enabled. Existing rule order and other firewall policies still apply. Removal targets the matching UFW rule; review existing rules before removing.", "dim-label"));
+        let address = gtk::Entry::builder()
+            .placeholder_text("IP address, e.g. 192.168.1.20")
+            .build();
+        b.append(&address);
+        for (title, action) in [("Allow incoming", "allow"), ("Block incoming", "deny")] {
+            let control = button(title);
+            let weak = Rc::downgrade(u);
+            let address = address.clone();
+            control.connect_clicked(move |_| {
+                if let Some(u) = weak.upgrade() {
+                    let ip = address.text().to_string();
+                    u.change(
+                        "Waiting for firewall authorization…",
+                        move |_| crate::firewall::apply(&ip, action),
+                        |_| {},
+                    );
+                }
+            });
+            b.append(&control);
+        }
+
+        let refresh = button("Load / refresh current rules…");
+        b.append(&refresh);
+        let list = gtk::Box::new(Vertical, 8);
+        b.append(&list);
+        let weak = Rc::downgrade(u);
+        refresh.connect_clicked(move |_| {
+            let Some(u) = weak.upgrade() else {
+                return;
+            };
+            if u.preview() {
+                return;
+            }
+            let list = list.clone();
+            u.worker(
+                |_, _| crate::firewall::listing(),
+                move |u, result| {
+                    while let Some(child) = list.first_child() {
+                        list.remove(&child);
+                    }
+                    match result {
+                        Err(e) => u.error(&e),
+                        Ok(snapshot) => {
+                            list.append(&label(&snapshot, "dim-label"));
+                            for line in snapshot.lines() {
+                                let Some(number) = crate::firewall::rule_number(line) else {
+                                    continue;
+                                };
+                                let remove = button(&format!("Remove {line}"));
+                                let weak = Rc::downgrade(u);
+                                let snapshot = snapshot.clone();
+                                let rule = line.to_owned();
+                                remove.connect_clicked(move |_| {
+                                    let Some(u) = weak.upgrade() else {
+                                        return;
+                                    };
+                                    let confirm = adw::AlertDialog::builder()
+                                        .heading("Remove firewall rule?")
+                                        .body(&rule)
+                                        .build();
+                                    confirm.add_responses(&[
+                                        ("cancel", "Cancel"),
+                                        ("remove", "Remove"),
+                                    ]);
+                                    confirm.set_response_appearance(
+                                        "remove",
+                                        adw::ResponseAppearance::Destructive,
+                                    );
+                                    let weak = Rc::downgrade(&u);
+                                    let snapshot = snapshot.clone();
+                                    confirm.connect_response(Some("remove"), move |_, _| {
+                                        if let Some(u) = weak.upgrade() {
+                                            let snapshot = snapshot.clone();
+                                            u.change(
+                                                "Removing firewall rule…",
+                                                move |_| crate::firewall::remove(number, &snapshot),
+                                                |_| {},
+                                            );
+                                        }
+                                    });
+                                    confirm.present(Some(&u.win));
+                                });
+                                list.append(&remove);
+                            }
+                        }
+                    }
+                },
+            );
+        });
+        d.present(Some(&u.win));
+    }
     pub fn about(self: &Rc<Self>) {
         adw::AboutDialog::builder()
             .application_name("Route Switcher")
@@ -87,34 +184,6 @@ impl Ui {
         let (d, b) = sheet("Settings", 590, 620);
         u.guard(&b);
         Self::update_settings(u, &b);
-        b.append(&label("Firewall · UFW", "title-2"));
-        b.append(&label("Manage incoming traffic from one IPv4 or IPv6 address. UFW must already be enabled. Existing rule order and other firewall policies still apply. Removal targets the matching UFW rule; review existing rules before removing.", "dim-label"));
-        let address = gtk::Entry::builder()
-            .placeholder_text("IP address, e.g. 192.168.1.20")
-            .build();
-        b.append(&address);
-        for (title, action) in [
-            ("Allow incoming", "allow"),
-            ("Block incoming", "deny"),
-            ("Remove allow rule", "remove-allow"),
-            ("Remove block rule", "remove-deny"),
-        ] {
-            let control = button(title);
-            let weak = Rc::downgrade(u);
-            let address = address.clone();
-            control.connect_clicked(move |_| {
-                if let Some(u) = weak.upgrade() {
-                    let ip = address.text().to_string();
-                    u.change(
-                        "Waiting for firewall authorization…",
-                        move |_| crate::firewall::apply(&ip, action),
-                        |_| {},
-                    );
-                }
-            });
-            b.append(&control);
-        }
-
         b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         b.append(&label("Per-app routing helper", "title-2"));
         b.append(&label(

@@ -49,3 +49,47 @@ mod tests {
         assert!(super::apply("::1", "disable").is_err());
     }
 }
+
+pub fn listing() -> Result<String, String> {
+    let output = Command::new("pkexec")
+        .args(["/usr/sbin/ufw", "status", "numbered"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+pub fn rule_number(line: &str) -> Option<u32> {
+    let rest = line.trim().strip_prefix('[')?;
+    let number = rest.split_once(']')?.0.trim().parse::<u32>().ok()?;
+    (number > 0).then_some(number)
+}
+pub fn remove(number: u32, snapshot: &str) -> Result<String, String> {
+    if listing()? != snapshot {
+        return Err("Firewall rules changed. Refresh the list before removing a rule.".into());
+    }
+    let output = Command::new("pkexec")
+        .args(["/usr/sbin/ufw", "--force", "delete", &number.to_string()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok("Rule removed. Refresh the list to see current rules.".into())
+}
+
+#[cfg(test)]
+mod listing_tests {
+    #[test]
+    fn accepts_only_numbered_rules() {
+        assert_eq!(
+            super::rule_number("[ 12] Anywhere ALLOW IN 192.0.2.1"),
+            Some(12)
+        );
+        for line in ["Status: active", "[0] bad", "[x] bad", "Anywhere"] {
+            assert_eq!(super::rule_number(line), None);
+        }
+    }
+}

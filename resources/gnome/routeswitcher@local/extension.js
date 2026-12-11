@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -27,7 +28,7 @@ export default class RouteSwitcherSpeed extends Extension {
         } catch (e) {
             console.error(`Route Switcher startup: ${e.message}`);
         }
-        this._button = new PanelMenu.Button(0.0, 'Route Switcher speed', true);
+        this._button = new PanelMenu.Button(0.0, 'Route Switcher speed');
         const box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._icon = new St.Icon({icon_name: 'go-down-symbolic', style_class: 'system-status-icon'});
         this._label = new St.Label({text: '—', y_align: Clutter.ActorAlign.CENTER});
@@ -36,16 +37,11 @@ export default class RouteSwitcherSpeed extends Extension {
         box.add_child(this._icon);
         box.add_child(this._label);
         this._button.add_child(box);
-        const click = new Clutter.ClickGesture();
-        click.connect('recognize', () => this._open());
-        this._button.add_action(click);
-        this._button.connect('key-press-event', (_actor, event) => {
-            if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())) {
-                this._open();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
+        this._button.menu.addAction('Download', () => this._call('SetDirection', new GLib.Variant('(s)', ['download'])));
+        this._button.menu.addAction('Upload', () => this._call('SetDirection', new GLib.Variant('(s)', ['upload'])));
+        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._button.menu.addAction('Open Route Switcher', () => this._open());
+        this._button.menu.addAction('Quit Route Switcher', () => this._call('Quit'));
         Main.panel.addToStatusArea(this.uuid, this._button, 0, 'right');
         Gio.DBusProxy.new_for_bus(Gio.BusType.SESSION,
             Gio.DBusProxyFlags.DO_NOT_AUTO_START, null, BUS, PATH, IFACE,
@@ -62,8 +58,8 @@ export default class RouteSwitcherSpeed extends Extension {
             });
     }
 
-    _call(method) {
-        this._proxy?.call(method, null, Gio.DBusCallFlags.NONE, 3000, this._cancel,
+    _call(method, args = null) {
+        this._proxy?.call(method, args, Gio.DBusCallFlags.NONE, 3000, this._cancel,
             (proxy, result) => {
                 try { proxy.call_finish(result); }
                 catch (e) { if (!this._cancel?.is_cancelled()) console.debug(`Route Switcher: ${e.message}`); }
@@ -88,7 +84,7 @@ export default class RouteSwitcherSpeed extends Extension {
         }
         this._label.text = connected ? (value('Label') ?? '—') : '—';
         const upload = value('Direction') === 'upload';
-        this._icon.icon_name = upload ? 'go-up-symbolic' : 'go-down-symbolic';
+        this._icon.icon_name = 'network-transmit-receive-symbolic';
         this._button.accessible_name = connected
             ? `Route Switcher ${upload ? 'upload' : 'download'}: ${this._label.text}. Open app.`
             : 'Open Route Switcher to start the speed monitor';
