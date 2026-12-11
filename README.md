@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/platform-Linux-77cf91" alt="Linux">
 </p>
 
-A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.2.**
+A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.3.**
 
 <p align="center"><a href="https://github.com/D0minatorX/route-switcher/releases/latest"><strong>↓ Download for Linux</strong></a> · <a href="docs/guide.md">Full guide</a> · <a href="https://github.com/D0minatorX/route-switcher/issues">Report a bug / suggest a feature</a></p>
 
@@ -67,3 +67,5 @@ cargo build --workspace --release --locked
 ---
 
 Built for the small networking problem that gets in the way of a good game. If Route Switcher helps you, **[give it a star](https://github.com/D0minatorX/route-switcher)** or share it with a friend who uses both Wi-Fi and Ethernet. [Contributions welcome.](CONTRIBUTING.md)
+
+Settings includes UFW controls for incoming traffic from an IPv4 or IPv6 address. Administrator authentication is required. UFW must be enabled separately; existing rule order applies.

@@ -87,6 +87,34 @@ impl Ui {
         let (d, b) = sheet("Settings", 590, 620);
         u.guard(&b);
         Self::update_settings(u, &b);
+        b.append(&label("Firewall · UFW", "title-2"));
+        b.append(&label("Manage incoming traffic from one IPv4 or IPv6 address. UFW must already be enabled. Existing rule order and other firewall policies still apply. Removal targets the matching UFW rule; review existing rules before removing.", "dim-label"));
+        let address = gtk::Entry::builder()
+            .placeholder_text("IP address, e.g. 192.168.1.20")
+            .build();
+        b.append(&address);
+        for (title, action) in [
+            ("Allow incoming", "allow"),
+            ("Block incoming", "deny"),
+            ("Remove allow rule", "remove-allow"),
+            ("Remove block rule", "remove-deny"),
+        ] {
+            let control = button(title);
+            let weak = Rc::downgrade(u);
+            let address = address.clone();
+            control.connect_clicked(move |_| {
+                if let Some(u) = weak.upgrade() {
+                    let ip = address.text().to_string();
+                    u.change(
+                        "Waiting for firewall authorization…",
+                        move |_| crate::firewall::apply(&ip, action),
+                        |_| {},
+                    );
+                }
+            });
+            b.append(&control);
+        }
+
         b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         b.append(&label("Per-app routing helper", "title-2"));
         b.append(&label(

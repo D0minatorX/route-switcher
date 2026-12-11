@@ -1,4 +1,5 @@
 mod dialogs;
+mod firewall;
 mod flow;
 mod geometry;
 mod monitor;
