@@ -1,6 +1,6 @@
 # Route Switcher
 
-A native GTK4/libadwaita desktop app for NetworkManager. Written in Rust. Version 0.0.4. Choose internet preferences, keep LAN connections available, and launch apps with VPN-aware IPv4 routing.
+A native GTK4/libadwaita desktop app for NetworkManager. Written in Rust. Version 0.0.5. Choose internet preferences, keep LAN connections available, and launch apps with VPN-aware IPv4 routing.
 
 ![Connection overview](connection-overview.png)
 
@@ -110,4 +110,4 @@ Open the gear **Settings** button to see the installed application version and s
 
 Portable/user-owned installations support in-app replacement. Administrator-owned system installations use the full release bundle and the native system installer command above. The app reports this requirement instead of writing to protected system directories. There is no background polling, GitHub sign-in or stored access token.
 
-Maintainers: publish stable semantic version tags such as `v0.0.4`, upload the full portable ZIP plus a standalone app named `route-switcher-linux-x86_64` (or `route-switcher-linux-aarch64`) and let GitHub generate its asset digest. Standalone app assets must remain compatible with the installed helper; a release requiring a new helper must provide the full bundle and omit the standalone asset until a coordinated updater is available. The runtime dependencies listed above apply to release executables. Source builds use `cargo build --release --locked`.
+Maintainers: publish stable semantic version tags such as `v0.0.5`, upload the full portable ZIP plus a standalone app named `route-switcher-linux-x86_64` (or `route-switcher-linux-aarch64`) and let GitHub generate its asset digest. Standalone app assets must remain compatible with the installed helper; a release requiring a new helper must provide the full bundle and omit the standalone asset until a coordinated updater is available. The runtime dependencies listed above apply to release executables. Source builds use `cargo build --release --locked`.

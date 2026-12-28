@@ -57,9 +57,37 @@ fn panel() -> gtk::Box {
     b.add_css_class("panel");
     b
 }
+/// Without the desktop portal's appearance interface libadwaita cannot see the
+/// system scheme and stays light; mirror GNOME's own setting in that case.
+fn follow_gsettings(style: &adw::StyleManager, requested: adw::ColorScheme) {
+    if requested != adw::ColorScheme::Default || style.system_supports_color_schemes() {
+        return;
+    }
+    let schema = "org.gnome.desktop.interface";
+    let Some(source) = gio::SettingsSchemaSource::default() else {
+        return;
+    };
+    if source.lookup(schema, true).is_none() {
+        return;
+    }
+    let settings = gio::Settings::new(schema);
+    let style = style.clone();
+    let apply = move |s: &gio::Settings| {
+        style.set_color_scheme(match s.string("color-scheme").as_str() {
+            "prefer-dark" => adw::ColorScheme::PreferDark,
+            "prefer-light" => adw::ColorScheme::PreferLight,
+            _ => adw::ColorScheme::Default,
+        });
+    };
+    apply(&settings);
+    settings.connect_changed(Some("color-scheme"), move |s, _| apply(s));
+    // Keep the watcher alive for the whole process.
+    std::mem::forget(settings);
+}
 fn css(app: &adw::Application, opts: &Options) {
     let style = app.style_manager();
     style.set_color_scheme(opts.theme.scheme());
+    follow_gsettings(&style, opts.theme.scheme());
     let display = gdk::Display::default().expect("GTK display");
     let native = gtk::CssProvider::new();
     native.load_from_resource("/org/gnome/Adwaita/styles/gtk.css");
