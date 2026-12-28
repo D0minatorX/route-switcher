@@ -22,7 +22,7 @@ pub fn apply(ip: &str, action: &str) -> Result<String, String> {
         "comment".into(),
         "Route Switcher".into(),
     ]);
-    let output = Command::new("pkexec")
+    let output = Command::new("/usr/bin/pkexec")
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
@@ -34,6 +34,42 @@ pub fn apply(ip: &str, action: &str) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
+}
+
+pub fn listing() -> Result<String, String> {
+    let output = Command::new("/usr/bin/pkexec")
+        .args(["/usr/sbin/ufw", "status", "numbered"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+/// Parses a numbered UFW listing line created by this app into its address and
+/// action, so removal can target the rule itself instead of a volatile number.
+pub fn rule_spec(line: &str) -> Option<(IpAddr, &'static str)> {
+    let (_, rest) = line.trim().strip_prefix('[')?.split_once(']')?;
+    if !rest.contains("# Route Switcher") {
+        return None;
+    }
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let at = tokens.iter().position(|t| matches!(*t, "ALLOW" | "DENY"))?;
+    let action = if tokens[at] == "ALLOW" {
+        "remove-allow"
+    } else {
+        "remove-deny"
+    };
+    if tokens.get(at + 1) != Some(&"IN") {
+        return None;
+    }
+    let ip = tokens.get(at + 2)?.parse().ok()?;
+    Some((ip, action))
+}
+pub fn remove(ip: IpAddr, action: &str) -> Result<String, String> {
+    apply(&ip.to_string(), action)?;
+    Ok("Rule removed. Refresh the list to see current rules.".into())
 }
 
 #[cfg(test)]
@@ -48,48 +84,16 @@ mod tests {
     fn rejects_unknown_actions_before_authorization() {
         assert!(super::apply("::1", "disable").is_err());
     }
-}
-
-pub fn listing() -> Result<String, String> {
-    let output = Command::new("pkexec")
-        .args(["/usr/sbin/ufw", "status", "numbered"])
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-pub fn rule_number(line: &str) -> Option<u32> {
-    let rest = line.trim().strip_prefix('[')?;
-    let number = rest.split_once(']')?.0.trim().parse::<u32>().ok()?;
-    (number > 0).then_some(number)
-}
-pub fn remove(number: u32, snapshot: &str) -> Result<String, String> {
-    if listing()? != snapshot {
-        return Err("Firewall rules changed. Refresh the list before removing a rule.".into());
-    }
-    let output = Command::new("pkexec")
-        .args(["/usr/sbin/ufw", "--force", "delete", &number.to_string()])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    Ok("Rule removed. Refresh the list to see current rules.".into())
-}
-
-#[cfg(test)]
-mod listing_tests {
     #[test]
-    fn accepts_only_numbered_rules() {
-        assert_eq!(
-            super::rule_number("[ 12] Anywhere ALLOW IN 192.0.2.1"),
-            Some(12)
-        );
-        for line in ["Status: active", "[0] bad", "[x] bad", "Anywhere"] {
-            assert_eq!(super::rule_number(line), None);
-        }
+    fn parses_only_own_rules() {
+        let (ip, action) = super::rule_spec(
+            "[ 2] Anywhere                   ALLOW IN    192.0.2.1                  # Route Switcher",
+        )
+        .unwrap();
+        assert_eq!(ip.to_string(), "192.0.2.1");
+        assert_eq!(action, "remove-allow");
+        assert!(super::rule_spec("[ 3] Anywhere ALLOW IN 192.0.2.1").is_none());
+        assert!(super::rule_spec("Status: active").is_none());
+        assert!(super::rule_spec("[ 1] 22/tcp ALLOW IN Anywhere # Route Switcher").is_none());
     }
 }

@@ -4,3 +4,4 @@
 *.next
 *.zip
 *.sha256
+/releases/

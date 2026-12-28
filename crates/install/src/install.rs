@@ -19,6 +19,16 @@ const DESKTOP: &str = "[Desktop Entry]\nType=Application\nName=Route Switcher\nC
 const BINARY_LIMIT: u64 = 128 * 1024 * 1024;
 const ICON_LIMIT: u64 = 8 * 1024 * 1024;
 const ICON_SIZES: [u16; 10] = [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024];
+const DECKY_FILES: [&str; 8] = [
+    "plugin.json",
+    "main.py",
+    "package.json",
+    "dist/index.js",
+    "py_modules/rs_bridge.py",
+    "py_modules/rs_net.py",
+    "py_modules/rs_split.py",
+    "py_modules/rs_store.py",
+];
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 fn read_regular(source: &Directory, relative: &Path, limit: u64) -> io::Result<Rc<[u8]>> {
@@ -93,6 +103,13 @@ fn prepare(source: &Directory, helper_only: bool) -> io::Result<Vec<Artifact>> {
                 bytes,
                 0o644,
             ));
+        }
+        // Optional Decky plugin payload; portable bundles without it still install.
+        let decky = source.path.join("decky-plugin/plugin.json").is_file();
+        for name in DECKY_FILES.iter().filter(|_| decky) {
+            let rel = Path::new("decky-plugin").join(name);
+            let bytes = read_regular(source, &rel, ICON_LIMIT)?;
+            outputs.push(Artifact::new(bundle.join(rel), bytes, 0o644));
         }
         outputs.push(Artifact::new(
             "usr/share/applications/local.routeswitcher.App.desktop",

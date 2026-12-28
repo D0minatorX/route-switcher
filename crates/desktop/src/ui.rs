@@ -340,6 +340,10 @@ impl Ui {
         line.append(&tray_menu);
         let profiles = button("Profiles…");
         line.append(&profiles);
+        let split = button("Split tunnel…");
+        line.append(&split);
+        let decky = button("Decky plugin…");
+        line.append(&decky);
         content.append(&line);
         let banner = adw::Banner::new("Checking system helper…");
         banner.set_button_label(Some("Set up"));
@@ -494,6 +498,8 @@ impl Ui {
             (&setup, Ui::setup),
             (&firewall, Ui::firewall),
             (&profiles, Ui::profiles),
+            (&split, Ui::split),
+            (&decky, Ui::decky),
             (&apps, Ui::apps),
             (&bond, Ui::bond),
             (&copy, Ui::copy_report),

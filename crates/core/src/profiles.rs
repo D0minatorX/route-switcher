@@ -17,10 +17,10 @@ fn validate(name: &str, mode: &str, apps: &Value) -> Outcome<()> {
     if !matches!(mode, "system" | "wifi" | "ethernet") {
         return Err("Profiles support System, Wi-Fi or Ethernet preferences.".into());
     }
-    if !apps
-        .as_object()
-        .is_some_and(|a| a.values().all(|v| v == "wifi" || v == "ethernet"))
-    {
+    if !apps.as_object().is_some_and(|a| {
+        a.values()
+            .all(|v| matches!(v.as_str(), Some("wifi" | "ethernet" | "vpn" | "direct")))
+    }) {
         return Err("Invalid app assignments in profile.".into());
     }
     Ok(())

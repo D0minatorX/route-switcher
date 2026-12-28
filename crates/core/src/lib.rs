@@ -1,8 +1,10 @@
 //! Route Switcher's unprivileged service. All network commands use separate argv entries.
 mod apps;
 mod backend;
+pub mod decky;
 mod network;
 mod profiles;
+mod split;
 
 pub use apps::desktop_command;
 pub use network::{demo_snapshot, verify_ipv4_egress};

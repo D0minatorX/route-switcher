@@ -67,6 +67,23 @@ mod tests {
     }
 
     #[test]
+    fn egress_option_is_validated() {
+        let base = args("eth0", "{}", "185", "app");
+        assert_eq!(
+            Request::parse(&base, 100.).unwrap().egress,
+            EgressMode::Auto
+        );
+        for (v, want) in [("vpn", EgressMode::Vpn), ("direct", EgressMode::Direct)] {
+            let mut a = base.clone();
+            a.splice(0..0, ["--egress".into(), v.into()]);
+            assert_eq!(Request::parse(&a, 100.).unwrap().egress, want);
+        }
+        let mut a = base.clone();
+        a.splice(0..0, ["--egress".into(), "both".into()]);
+        assert!(Request::parse(&a, 100.).is_err());
+    }
+
+    #[test]
     fn private_allocations_avoid_overlaps_and_exhaustion() {
         let routes = vec![
             json!({"dst":"default"}),
@@ -749,7 +766,14 @@ fn app_args(args: &[String]) -> Outcome<()> {
     }
     Ok(())
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EgressMode {
+    Auto,
+    Vpn,
+    Direct,
+}
 struct Request {
+    egress: EgressMode,
     device: String,
     gui: Gui,
     end: f64,
@@ -766,7 +790,10 @@ impl Request {
         let mut values = BTreeMap::new();
         for pair in opts.chunks(2) {
             if pair.len() != 2
-                || !matches!(pair[0].as_str(), "--device" | "--gui-env" | "--deadline")
+                || !matches!(
+                    pair[0].as_str(),
+                    "--device" | "--gui-env" | "--deadline" | "--egress"
+                )
                 || values.insert(pair[0].as_str(), pair[1].as_str()).is_some()
             {
                 return Err("Invalid helper options".into());
@@ -778,7 +805,14 @@ impl Request {
             .parse()
             .map_err(err)?;
         deadline(end, time)?;
+        let egress = match values.get("--egress").copied() {
+            None => EgressMode::Auto,
+            Some("vpn") => EgressMode::Vpn,
+            Some("direct") => EgressMode::Direct,
+            Some(_) => return Err("Invalid egress mode".into()),
+        };
         Ok(Self {
+            egress,
             device: device(values.get("--device").ok_or("Missing device")?)?.into(),
             gui: gui_env(values.get("--gui-env").copied().unwrap_or("{}"))?,
             end,
@@ -1507,6 +1541,7 @@ fn verify_lan(dev: &str, expected: &[Ipv4Net], routes: &[Value], addrs: &[Value]
 }
 struct Network {
     host: Egress,
+    direct: bool,
     physical: u32,
     egress: String,
     egress_index: u32,
@@ -1515,7 +1550,15 @@ struct Network {
     dns: Vec<Ipv4Addr>,
 }
 impl Network {
-    fn read(physical: &str) -> Outcome<Self> {
+    /// Tunnel the app traffic is forced through, if any.
+    fn tunnel(&self) -> Option<&str> {
+        if self.direct {
+            None
+        } else {
+            self.host.vpn.as_deref()
+        }
+    }
+    fn read(physical: &str, mode: EgressMode) -> Outcome<Self> {
         if fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
             .map_err(err)?
             .trim()
@@ -1530,7 +1573,12 @@ impl Network {
             return Err("The physical connection is not connected".into());
         }
         let host = host_egress()?;
-        let egress = host.vpn.clone().unwrap_or_else(|| physical.into());
+        if mode == EgressMode::Vpn && host.vpn.is_none() {
+            return Err("No verified VPN is active, so this app was not started".into());
+        }
+        let direct = mode == EgressMode::Direct;
+        let tunnel = if direct { None } else { host.vpn.clone() };
+        let egress = tunnel.unwrap_or_else(|| physical.into());
         let egress_index = link_index(&egress)?;
         let physical_index = link_index(physical)?;
         for output in std::collections::BTreeSet::from([egress.as_str(), physical]) {
@@ -1560,7 +1608,7 @@ impl Network {
             .map(str::parse::<Ipv4Addr>)
             .transpose()
             .map_err(err)?;
-        if host.vpn.is_none() && gateway.is_none() {
+        if (direct || host.vpn.is_none()) && gateway.is_none() {
             return Err("No IPv4 gateway on the selected interface".into());
         }
         let addrs = rows(&["-j", "-4", "address", "show", "dev", physical])?;
@@ -1581,6 +1629,7 @@ impl Network {
         }
         Ok(Self {
             host,
+            direct,
             physical: physical_index,
             egress,
             egress_index,
@@ -1786,7 +1835,7 @@ impl Session {
         for route in plan_routes(
             &self.table,
             &req.device,
-            net.host.vpn.as_deref(),
+            net.tunnel(),
             net.gateway,
             &net.lan,
         )? {
@@ -2236,7 +2285,7 @@ fn publish_ready(vpn: bool) -> Outcome<()> {
 }
 fn supervise(req: Request, uid: u32, user: Account) -> Outcome<()> {
     let lock = allocation_lock(&req)?;
-    let network = Network::read(&req.device)?;
+    let network = Network::read(&req.device, req.egress)?;
     let subnet = allocate_subnet(&rows(&["-j", "-4", "route", "show", "table", "all"])?)?;
     let mut s = Session::new()?;
     let result = (|| {
@@ -2253,7 +2302,7 @@ fn supervise(req: Request, uid: u32, user: Account) -> Outcome<()> {
         let _app = namespace_process(pid, ns, Some(ticks))
             .ok_or("Application ended before routing was ready")?;
         req.check()?;
-        publish_ready(network.host.vpn.is_some())?;
+        publish_ready(network.tunnel().is_some())?;
         drop(lock);
         loop {
             active()?;
@@ -2275,6 +2324,64 @@ fn supervise(req: Request, uid: u32, user: Account) -> Outcome<()> {
     }
 }
 
+fn split_clear() {
+    for _ in 0..256 {
+        if ip(&["-4", "rule", "del", "priority", crate::split::PRIORITY]).is_err() {
+            break;
+        }
+    }
+    let _ = ip(&["-4", "route", "flush", "table", crate::split::TABLE]);
+    let _ = ip(&["-4", "route", "flush", "proto", "253"]);
+}
+fn split_entry(args: &[String]) -> Outcome<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("Launch through pkexec as your desktop user".into());
+    }
+    match args.first().map(String::as_str) {
+        Some("clear") if args.len() == 1 => {
+            split_clear();
+            Ok(())
+        }
+        Some("apply") => {
+            let mut values = BTreeMap::new();
+            for pair in args[1..].chunks(2) {
+                if pair.len() != 2
+                    || !matches!(pair[0].as_str(), "--mode" | "--dev" | "--via" | "--cidrs")
+                    || values.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+                {
+                    return Err("Invalid split options".into());
+                }
+            }
+            let mode = *values.get("--mode").ok_or("Missing split mode")?;
+            let dev = device(values.get("--dev").ok_or("Missing device")?)?;
+            let via = values
+                .get("--via")
+                .map(|v| v.parse::<Ipv4Addr>().map_err(err))
+                .transpose()?;
+            let cidrs = values
+                .get("--cidrs")
+                .ok_or("Missing destinations")?
+                .split(',')
+                .map(crate::split::parse_cidr)
+                .collect::<Outcome<Vec<_>>>()?;
+            if cidrs.is_empty() || cidrs.len() > 64 {
+                return Err("Invalid destination count".into());
+            }
+            let plan = crate::split::plan(mode, &cidrs, dev, via)?;
+            split_clear();
+            for cmd in plan {
+                let argv = cmd.iter().map(String::as_str).collect::<Vec<_>>();
+                if let Err(e) = ip(&argv) {
+                    split_clear();
+                    return Err(e);
+                }
+            }
+            Ok(())
+        }
+        _ => Err("Invalid split command".into()),
+    }
+}
+
 pub fn entry(args: impl IntoIterator<Item = OsString>) -> Outcome<()> {
     let args = args
         .into_iter()
@@ -2286,6 +2393,9 @@ pub fn entry(args: impl IntoIterator<Item = OsString>) -> Outcome<()> {
     }
     if args.first().is_some_and(|s| s == "--user-exec") {
         return user_stage(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "--split") {
+        return split_entry(&args[1..]);
     }
     let req = Request::parse(&args, now()?)?;
     if unsafe { libc::geteuid() } != 0 {

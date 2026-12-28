@@ -129,7 +129,7 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
     }
     values.nth(18).map(str::to_owned)
 }
-fn route_id(id: &str) -> Outcome<()> {
+pub(crate) fn route_id(id: &str) -> Outcome<()> {
     if id.trim().is_empty() || id.len() > 4096 || id.chars().any(char::is_control) {
         Err("Invalid application identifier.".into())
     } else {
@@ -240,7 +240,7 @@ impl Service {
         if !rules.as_object().is_some_and(|entries| {
             entries
                 .values()
-                .all(|route| route == "wifi" || route == "ethernet")
+                .all(|route| matches!(route.as_str(), Some("wifi" | "ethernet" | "vpn" | "direct")))
         }) {
             return Err("Invalid application assignments file.".into());
         }
@@ -259,7 +259,7 @@ impl Service {
             "system" => {
                 rules.as_object_mut().unwrap().remove(id);
             }
-            "wifi" | "ethernet" => rules[id] = route.into(),
+            "wifi" | "ethernet" | "vpn" | "direct" => rules[id] = route.into(),
             _ => return Err("Unknown app route.".into()),
         }
         write_json(&self.paths.config.join("apps.json"), &rules)
@@ -353,8 +353,8 @@ impl Service {
     pub fn launch_app(&self, id: &str, argv: Vec<String>, route: &str) -> Outcome<String> {
         route_id(id)?;
         valid_argv(&argv)?;
-        if !matches!(route, "wifi" | "ethernet") {
-            return Err("Choose Wi-Fi or Ethernet for this app.".into());
+        if !matches!(route, "wifi" | "ethernet" | "vpn" | "direct") {
+            return Err("Choose Wi-Fi, Ethernet, VPN or Bypass VPN for this app.".into());
         }
         authorization()?;
         let _lock = self.lock()?;
@@ -362,16 +362,21 @@ impl Service {
             return Err("Install or update the system helper in Per-app routing first.".into());
         }
         self.rules()?;
+        let split = matches!(route, "vpn" | "direct");
         let rows = self.devices()?;
         let mut matching = rows
             .iter()
             .filter(|r| r["type"] == route && r["state"] == "connected" && r["carrier"] != false);
-        let device = match (matching.next(), matching.next()) {
-            (Some(r), None) => field(r, "device"),
-            _ => {
-                return Err(format!(
-                    "Connect exactly one {route} interface before launching this app."
-                ));
+        let device = if split {
+            self.egress_device()?
+        } else {
+            match (matching.next(), matching.next()) {
+                (Some(r), None) => field(r, "device").to_owned(),
+                _ => {
+                    return Err(format!(
+                        "Connect exactly one {route} interface before launching this app."
+                    ));
+                }
             }
         };
         let gui = [
@@ -394,13 +399,18 @@ impl Service {
         cmd.args([
             HELPER,
             "--device",
-            device,
+            &device,
             "--gui-env",
             &serde_json::to_string(&gui).map_err(err)?,
             "--deadline",
             &deadline.to_string(),
-            "--",
         ])
+        .args(if split {
+            vec!["--egress", route]
+        } else {
+            vec![]
+        })
+        .arg("--")
         .args(argv)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -442,7 +452,7 @@ impl Service {
             }
         };
         if let Some(start) = identity {
-            self.record_session(id, pid, &start, device, route, vpn)
+            self.record_session(id, pid, &start, &device, route, vpn)
                 .map_err(|e| format!("App launched, but the session could not be recorded: {e}"))?;
         }
         self.save_rule_locked(id, route)

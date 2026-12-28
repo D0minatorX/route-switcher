@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "route-switcher"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "gio-unix",
  "gtk4",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "route-switcher-core"
-version = "0.3.0"
+version = "0.0.4"
 dependencies = [
  "ipnet",
  "libc",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "route-switcher-install"
-version = "0.3.0"
+version = "0.0.4"
 dependencies = [
  "libc",
  "tempfile",

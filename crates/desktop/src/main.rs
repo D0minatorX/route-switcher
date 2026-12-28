@@ -39,7 +39,7 @@ impl Theme {
         }
     }
 }
-const HELP: &str = "Usage: route-switcher [--demo] [--theme system|light|dark] [--smoke-test] [--snapshot-dir PATH]\n\n--background    Start the speed monitor without opening a window\n--demo          Preview sample connections with all mutations blocked\n--smoke-test    Check native screens and motion in demo mode, then quit\n--snapshot-dir  Export native demo screenshots and quit\n--install-panel Install and enable the native GNOME speed indicator\n--version       Print the release version";
+const HELP: &str = "Usage: route-switcher [--demo] [--theme system|light|dark] [--smoke-test] [--snapshot-dir PATH]\n\n--background    Start the speed monitor without opening a window\n--demo          Preview sample connections with all mutations blocked\n--smoke-test    Check native screens and motion in demo mode, then quit\n--snapshot-dir  Export native demo screenshots and quit\n--install-panel Install and enable the native GNOME speed indicator\n--status --json Print connection, split tunnel and helper state as JSON\n--version       Print the release version";
 fn parse(args: Vec<std::ffi::OsString>) -> Result<Options, String> {
     let mut args = args.into_iter();
     let mut opts = Options::default();
@@ -73,6 +73,10 @@ fn parse(args: Vec<std::ffi::OsString>) -> Result<Options, String> {
 }
 fn main() -> glib::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 2 && args[0] == "--status" && args[1] == "--json" {
+        println!("{}", route_switcher_core::Service::new().cli_status());
+        return glib::ExitCode::SUCCESS;
+    }
     if args.len() == 1 {
         if args[0] == "--install-panel" {
             match monitor::install_files(&glib::user_data_dir())

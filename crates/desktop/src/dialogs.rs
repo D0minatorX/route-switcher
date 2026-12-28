@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-const ROUTES: [&str; 3] = ["system", "wifi", "ethernet"];
+const ROUTES: [&str; 5] = ["system", "wifi", "ethernet", "vpn", "direct"];
 fn route_index(mode: &str) -> u32 {
     ROUTES.iter().position(|v| *v == mode).unwrap_or(0) as u32
 }
@@ -109,12 +109,12 @@ impl Ui {
                         Ok(snapshot) => {
                             list.append(&label(&snapshot, "dim-label"));
                             for line in snapshot.lines() {
-                                let Some(number) = crate::firewall::rule_number(line) else {
+                                let Some((rule_ip, rule_action)) = crate::firewall::rule_spec(line)
+                                else {
                                     continue;
                                 };
                                 let remove = button(&format!("Remove {line}"));
                                 let weak = Rc::downgrade(u);
-                                let snapshot = snapshot.clone();
                                 let rule = line.to_owned();
                                 remove.connect_clicked(move |_| {
                                     let Some(u) = weak.upgrade() else {
@@ -133,13 +133,13 @@ impl Ui {
                                         adw::ResponseAppearance::Destructive,
                                     );
                                     let weak = Rc::downgrade(&u);
-                                    let snapshot = snapshot.clone();
                                     confirm.connect_response(Some("remove"), move |_, _| {
                                         if let Some(u) = weak.upgrade() {
-                                            let snapshot = snapshot.clone();
                                             u.change(
                                                 "Removing firewall rule…",
-                                                move |_| crate::firewall::remove(number, &snapshot),
+                                                move |_| {
+                                                    crate::firewall::remove(rule_ip, rule_action)
+                                                },
                                                 |_| {},
                                             );
                                         }
@@ -545,6 +545,190 @@ impl Ui {
         b.append(&save);
         d.present(Some(&self.win));
     }
+    pub fn decky(self: &Rc<Self>) {
+        use route_switcher_core::decky;
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let st = decky::status(
+            &home,
+            "/home/deck/homebrew".as_ref(),
+            &decky::source_candidates(&exe),
+        );
+        let (d, b) = sheet("Decky plugin", 560, 360);
+        self.guard(&b);
+        b.append(&label("Decky plugin", "title-2"));
+        let (text, action) = match (&st.homebrew, &st.source) {
+            (None, _) => (
+                "Decky Loader was not found on this computer. Install it from https://decky.xyz, then reopen this window. The plugin also works on its own without this app.",
+                None,
+            ),
+            (_, None) => (
+                "The bundled plugin files were not found next to this app. Reinstall Route Switcher from the full release bundle.",
+                None,
+            ),
+            (_, _) if st.installed => (
+                "The Route Switcher plugin is installed in Decky Loader. Reinstall to update it, or remove it. Administrator authorization is required and Decky Loader restarts.",
+                Some("Reinstall"),
+            ),
+            _ => (
+                "Decky Loader detected. Install the Route Switcher plugin for Game Mode. Administrator authorization is required and Decky Loader restarts.",
+                Some("Install plugin"),
+            ),
+        };
+        let note = label(text, "dim-label");
+        note.set_wrap(true);
+        b.append(&note);
+        let mut buttons = Vec::new();
+        if let Some(title) = action {
+            buttons.push((title, true));
+        }
+        if st.installed {
+            buttons.push(("Uninstall plugin", false));
+        }
+        let st = std::sync::Arc::new(st);
+        for (title, install) in buttons {
+            let c = button(title);
+            let weak = Rc::downgrade(self);
+            let (st, d) = (st.clone(), d.clone());
+            c.connect_clicked(move |_| {
+                if let Some(u) = weak.upgrade() {
+                    d.close();
+                    let st = st.clone();
+                    u.change(
+                        "Waiting for administrator authorization…",
+                        move |_| {
+                            if install {
+                                decky::install(&st)
+                            } else {
+                                decky::uninstall(&st)
+                            }
+                        },
+                        |_| {},
+                    );
+                }
+            });
+            b.append(&c);
+        }
+        d.present(Some(&self.win));
+    }
+    pub fn split(self: &Rc<Self>) {
+        self.worker(
+            |s, demo| {
+                if demo {
+                    return Ok((
+                        sample_apps(),
+                        json!({"mode":"exclude","apps":{},"cidrs":[]}),
+                        demo_helper(),
+                    ));
+                }
+                Ok((installed_apps(), s.split_config()?, s.helper_status()))
+            },
+            Self::present_split,
+        );
+    }
+    fn present_split(u: &Rc<Self>, res: Result<(Vec<DesktopEntry>, Value, Value), String>) {
+        let (apps, config, helper) = match res {
+            Ok(v) => v,
+            Err(e) => return u.error(&e),
+        };
+        let (d, b) = sheet("Split tunnel", 700, 680);
+        u.guard(&b);
+        b.append(&label("Split tunnel", "title-2"));
+        b.append(&label("Choose which apps go through the VPN and which bypass it. Apps are routed when launched from Route Switcher. Destinations apply to the whole computer and need administrator authorization. IPv4 only.", "dim-label"));
+        let data = u.data.borrow();
+        let vpn = data["effective"]["vpn"] == true || rows(&data, "tunnels").next().is_some();
+        drop(data);
+        if !vpn {
+            b.append(&label(
+                "No VPN detected. Connect a VPN before using VPN-only modes.",
+                "error",
+            ));
+        }
+        if helper["current"] != true {
+            b.append(&label("The per-app system helper is not installed or is outdated. Set it up from Per-app routing first.", "error"));
+        }
+        let mode = gtk::DropDown::from_strings(&[
+            "Off",
+            "Only selected via VPN",
+            "All via VPN except selected",
+        ]);
+        mode.set_selected(match text(&config, "mode") {
+            "include" => 1,
+            "exclude" => 2,
+            _ => 0,
+        });
+        b.append(&mode);
+        b.append(&label("Apps", "heading"));
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.add_css_class("boxed-list");
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(220)
+            .child(&list)
+            .build();
+        b.append(&scroll);
+        let switches: Rc<RefCell<Vec<(String, gtk::Switch)>>> = Rc::default();
+        for app in apps {
+            let row = action_row(&app.name, "");
+            let sw = gtk::Switch::builder().valign(gtk::Align::Center).build();
+            sw.set_active(config["apps"].get(&app.id).is_some());
+            row.add_suffix(&sw);
+            list.append(&row);
+            switches.borrow_mut().push((app.id, sw));
+        }
+        b.append(&label(
+            "Destinations (one IPv4 address or CIDR per line)",
+            "heading",
+        ));
+        let view = gtk::TextView::builder()
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::None)
+            .height_request(90)
+            .build();
+        let current = config["cidrs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        view.buffer().set_text(&current);
+        b.append(&view);
+        let save = button("Save and apply");
+        save.add_css_class("suggested-action");
+        b.append(&save);
+        let weak = d.downgrade();
+        u.click(&save, move |u| {
+            let Some(d) = weak.upgrade() else { return };
+            let mode = ["off", "include", "exclude"][mode.selected().min(2) as usize];
+            let apps = switches
+                .borrow()
+                .iter()
+                .filter(|(_, sw)| sw.is_active())
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            let buf = view.buffer();
+            let cidrs = buf
+                .text(&buf.start_iter(), &buf.end_iter(), false)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            u.change(
+                "Saving split tunnel…",
+                move |s| {
+                    s.save_split(mode, &apps, &cidrs)?;
+                    s.split_apply()
+                },
+                closer(&d),
+            );
+        });
+        d.present(Some(&u.win));
+    }
     pub fn apps(self: &Rc<Self>) {
         self.worker(
             |s, demo| {
@@ -670,7 +854,8 @@ impl Ui {
         {
             row.add_prefix(&gtk::Image::from_gicon(&icon));
         }
-        let route = gtk::DropDown::from_strings(&["System", "Wi-Fi", "Ethernet"]);
+        let route =
+            gtk::DropDown::from_strings(&["System", "Wi-Fi", "Ethernet", "VPN", "Bypass VPN"]);
         route.set_valign(gtk::Align::Center);
         let saved = Rc::new(Cell::new(route_index(text(rules, &app.id))));
         route.set_selected(saved.get());
