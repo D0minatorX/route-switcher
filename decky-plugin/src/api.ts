@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { Result, UpdateInfo, SplitMode, Status, SteamApp } from "./types";
+import type { Result, UpdateInfo, SplitMode, Status, MixMode, MixState, SteamApp } from "./types";
 
 export const getStatus = callable<[], Status>("get_status");
 export const setPreference = callable<[string], Result>("set_preference");
@@ -14,3 +14,7 @@ export const listApps = callable<[], SteamApp[]>("list_apps");
 export const setAppRoute = callable<[string, string], Result>("set_app_route");
 export const checkUpdate = callable<[], UpdateInfo>("check_update");
 export const applyUpdate = callable<[], Result>("apply_update");
+export const getMix = callable<[], MixState>("get_mix");
+export const setMix = callable<[MixMode, MixState["devs"]], Result>("set_mix");
+export const applyMix = callable<[], Result>("apply_mix");
+export const clearMix = callable<[], Result>("clear_mix");

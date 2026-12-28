@@ -7,6 +7,7 @@ import decky  # type: ignore
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "py_modules"))
 
 import rs_bridge  # noqa: E402
+import rs_mix  # noqa: E402
 import rs_net  # noqa: E402
 import rs_split  # noqa: E402
 import rs_update  # noqa: E402
@@ -21,6 +22,38 @@ class Plugin:
     store = None
     bridge = None
     last_change = None  # for undo
+    _lock = None
+    _watch = None
+
+    def _mix_lock(self):
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def _stop_watch(self):
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
+
+    def _start_watch(self):
+        self._stop_watch()
+        self._watch = asyncio.ensure_future(self._watch_loop())
+
+    async def _watch_loop(self):
+        while True:
+            await asyncio.sleep(5)
+            try:
+                async with self._mix_lock():
+                    def work():
+                        return rs_mix.watch_step(self._refresh())
+                    act = await asyncio.to_thread(work)
+                if act == "clear":
+                    self._watch = None
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                decky.logger.error("mix watch: %s", e)
 
     def _refresh(self):
         self.bridge = rs_bridge.detect(_home())
@@ -40,12 +73,22 @@ class Plugin:
             await asyncio.to_thread(rs_split.clear, store)
         except Exception as e:
             decky.logger.error("startup: %s", e)
+        try:
+            await asyncio.to_thread(rs_mix.clear, self.store or self._refresh())
+        except Exception as e:
+            decky.logger.error("startup mix: %s", e)
 
     async def _unload(self):
         try:
             await asyncio.to_thread(rs_split.clear, self._refresh())
         except Exception as e:
             decky.logger.error("unload: %s", e)
+        async with self._mix_lock():
+            self._stop_watch()
+            try:
+                await asyncio.to_thread(rs_mix.clear, self._refresh())
+            except Exception as e:
+                decky.logger.error("unload mix: %s", e)
 
     async def get_status(self):
         def work():
@@ -57,6 +100,7 @@ class Plugin:
                 **net,
                 "preferred": store.get_preference(),
                 "split": {**split, "applied": bool(applied)},
+                "mix": {**store.get_mix(), "applied": bool(store.get_mix_applied())},
                 "app_routes": store.get_app_routes(),
                 "bridge": {
                     "present": self.bridge["present"],
@@ -130,6 +174,52 @@ class Plugin:
             return {"ok": True, "message": "Split tunnel cleared"}
         return await self._safe(work)
 
+    async def get_mix(self):
+        def work():
+            store = self._refresh()
+            return {**store.get_mix(), "uplinks": rs_mix.uplinks(),
+                    "applied": bool(store.get_mix_applied())}
+        return await self._safe(work)
+
+    async def set_mix(self, mode: str, devs: dict):
+        def work():
+            store = self._refresh()
+            store.save_mix({"mode": mode, "devs": devs})
+            return {"ok": True, "message": "Saved. Press Apply mix."}
+        return await self._safe(work)
+
+    async def apply_mix(self):
+        async with self._mix_lock():
+            self._stop_watch()
+            def work():
+                store = self._refresh()
+                mix = store.get_mix()
+                errs = rs_mix.clear(store) if mix["mode"] != "balance" else []
+                if errs:
+                    raise RuntimeError("; ".join(errs))
+                if mix["mode"] == "balance":
+                    r = rs_mix.apply(mix, store)
+                elif mix["mode"] == "gaming":
+                    r = rs_mix.gaming_preset(store)
+                else:
+                    r = {"message": "Mix is off"}
+                self.last_change = {"kind": "mix"}
+                return {"ok": True, **r}
+            res = await self._safe(work)
+            if res.get("ok") and self.store and self.store.get_mix()["mode"] == "balance":
+                self._start_watch()
+            return res
+
+    async def clear_mix(self):
+        async with self._mix_lock():
+            self._stop_watch()
+            def work():
+                errs = rs_mix.clear(self._refresh())
+                if errs:
+                    raise RuntimeError("; ".join(errs))
+                return {"ok": True, "message": "Mix cleared"}
+            return await self._safe(work)
+
     async def undo(self):
         ch = self.last_change
         if not ch:
@@ -137,6 +227,8 @@ class Plugin:
         self.last_change = None
         if ch["kind"] == "split":
             return await self.clear_split()
+        if ch["kind"] == "mix":
+            return await self.clear_mix()
         return await self.set_preference(ch["prev"])
 
     async def list_apps(self):

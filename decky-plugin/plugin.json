@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["network", "vpn", "routing"],
-    "description": "Choose the preferred connection and split-tunnel VPN traffic. Works alone or linked with the Route Switcher desktop app.",
+    "description": "Choose the preferred connection and split-tunnel VPN traffic, or mix connections for gaming. Works alone or linked with the Route Switcher desktop app.",
     "image": "https://raw.githubusercontent.com/D0minatorX/route-switcher/main/decky-plugin/assets/logo.svg"
   }
 }

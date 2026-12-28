@@ -141,5 +141,163 @@ class T(unittest.TestCase):
             self.assertEqual(linked.import_own_once(), [])
 
 
+class MixTests(unittest.TestCase):
+    def setUp(self):
+        import rs_mix
+        self.m = rs_mix
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(self.tmp.name)
+        self.orig = rs_net.RUN
+        self.mix = {"mode": "balance", "devs": {
+            "wlan0": {"enabled": True, "weight": 2}, "eth0": {"enabled": True, "weight": 5}}}
+
+    def tearDown(self):
+        rs_net.RUN = self.orig
+        self.tmp.cleanup()
+
+    def table(self, extra=()):
+        return list(extra) + [
+            (["nmcli", "-t", "-f", "DEVICE"], (0, "wlan0:wifi:connected:h\neth0:ethernet:connected:e\n")),
+            (["ip", "-4", "route", "show"], (0, "default via 10.0.0.1 dev eth0 metric 100\ndefault via 192.168.1.1 dev wlan0 metric 600\n")),
+            (["sysctl", "-n"], (0, "1\n")),
+        ]
+
+    def test_build_commands(self):
+        c = self.m.build_commands([{"dev": "eth0", "via": "10.0.0.1"}, {"dev": "wlan0", "via": None}],
+                                  {"eth0": 5, "wlan0": 2})
+        self.assertEqual(c[0], ["ip", "-4", "route", "replace", "default", "table", "5254", "proto", "254",
+                                "nexthop", "via", "10.0.0.1", "dev", "eth0", "weight", "5",
+                                "nexthop", "dev", "wlan0", "weight", "2"])
+        self.assertEqual(c[1], ["ip", "-4", "rule", "add", "priority", "5254", "lookup", "main", "suppress_prefixlength", "0"])
+        self.assertEqual(c[2], ["ip", "-4", "rule", "add", "priority", "5255", "lookup", "5254"])
+
+    def test_apply_records_before_commands(self):
+        seen = []
+        f = Fake(self.table())
+        def run(argv):
+            if argv[:2] == ["ip", "-4"] and "replace" in argv:
+                seen.append(self.store.get_mix_applied())
+            return f(argv)
+        rs_net.RUN = run
+        self.m.apply(self.mix, self.store)
+        self.assertTrue(seen[0]["sysctl_prev"])
+        self.assertEqual(seen[0]["table"], "5254")
+
+    def test_failure_clears(self):
+        f = Fake(self.table([(["ip", "-4", "rule", "add"], (1, "boom"))]))
+        rs_net.RUN = f
+        with self.assertRaises(RuntimeError):
+            self.m.apply(self.mix, self.store)
+        self.assertIn(["ip", "-4", "route", "flush", "table", "5254"], f.calls[-6:])
+        self.assertEqual(self.store.get_mix_applied(), {})
+
+    def test_clear_restores(self):
+        self.store.save_mix_applied({"table": "5254", "sysctl_prev": {"net/ipv4/conf/all/rp_filter": "1"}})
+        f = Fake([(["ip", "-4", "rule", "del"], (2, "Cannot find"))])
+        rs_net.RUN = f
+        self.assertEqual(self.m.clear(self.store), [])
+        self.assertIn(["ip", "-4", "rule", "del", "priority", "5254"], f.calls)
+        self.assertIn(["ip", "-4", "rule", "del", "priority", "5255"], f.calls)
+        self.assertIn(["ip", "-4", "route", "flush", "table", "5254"], f.calls)
+        self.assertIn(["sysctl", "-w", "net/ipv4/conf/all/rp_filter=1"], f.calls)
+        self.assertEqual(self.store.get_mix_applied(), {})
+
+    def test_clear_missing_table_ok(self):
+        rs_net.RUN = Fake([(["ip", "-4", "route", "flush"], (2, "Error: ipv4: FIB table does not exist."))])
+        self.assertEqual(self.m.clear(self.store), [])
+
+    def test_apply_refuses_vpn(self):
+        rs_net.RUN = Fake(self.table([(["ip", "-4", "route", "show"], (0, "default dev wg0 metric 5\ndefault via 10.0.0.1 dev eth0 metric 100\n"))]))
+        with self.assertRaises(RuntimeError):
+            self.m.apply(self.mix, self.store)
+
+    def test_apply_refuses_unreadable_sysctl(self):
+        rs_net.RUN = Fake(self.table([(["sysctl", "-n"], (1, "err"))]))
+        with self.assertRaises(RuntimeError):
+            self.m.apply(self.mix, self.store)
+
+    def test_apply_raises_on_clear_errors(self):
+        self.store.save_mix_applied({"table": "5254"})
+        rs_net.RUN = Fake(self.table([(["ip", "-4", "route", "flush"], (1, "weird failure"))]))
+        with self.assertRaises(RuntimeError):
+            self.m.apply(self.mix, self.store)
+
+    def test_watch_check(self):
+        rs_net.RUN = Fake(self.table())
+        self.store.save_mix(self.mix)
+        self.m.apply(self.mix, self.store)
+        self.assertEqual(self.m.check(self.store), "ok")
+        rs_net.RUN = Fake(self.table([(["ip", "-4", "route", "show"], (0, "default via 10.0.0.9 dev eth0 metric 100\ndefault via 192.168.1.1 dev wlan0 metric 600\n"))]))
+        self.assertEqual(self.m.check(self.store), "reapply")
+        rs_net.RUN = Fake(self.table([(["ip", "-4", "route", "show"], (0, "default via 10.0.0.1 dev eth0 metric 100\n"))]))
+        self.assertEqual(self.m.check(self.store), "clear")
+
+    def test_gaming_record_and_restore(self):
+        rs_net.RUN = Fake(self.table([
+            (["ping"], (0, "rtt min/avg/max/mdev = 1/5.0/9/1 ms")),
+            (["nmcli", "-g", "GENERAL.CON-UUID"], (0, "u1\n")),
+            (["nmcli", "-g", "ipv4.route-metric"], (0, "50\n")),
+            (["nmcli", "-g", "ipv6.route-metric"], (0, "60\n"))]))
+        self.m.gaming_preset(self.store)
+        rec = self.store.get_mix_applied()
+        self.assertEqual(rec["gaming_prev"]["u1"], ["50", "60"])
+        f = Fake([])
+        rs_net.RUN = f
+        self.assertEqual(self.m.clear(self.store), [])
+        self.assertIn(["nmcli", "connection", "modify", "uuid", "u1", "ipv4.route-metric", "50",
+                       "ipv6.route-metric", "60"], f.calls)
+        self.assertEqual(self.store.get_mix_applied(), {})
+
+    def test_too_few(self):
+        rs_net.RUN = Fake(self.table())
+        self.mix["devs"]["eth0"]["enabled"] = False
+        with self.assertRaises(RuntimeError):
+            self.m.apply(self.mix, self.store)
+
+    def test_rtt(self):
+        self.assertEqual(self.m.parse_rtt("rtt min/avg/max/mdev = 9.1/12.5/20.0/1.0 ms"), 12.5)
+        self.assertIsNone(self.m.parse_rtt("nothing"))
+
+    def test_weight_clamp(self):
+        self.store.save_mix({"mode": "balance", "devs": {"a": {"enabled": True, "weight": 99},
+                                                          "b": {"enabled": True, "weight": -3}}})
+        m = self.store.get_mix()
+        self.assertEqual((m["devs"]["a"]["weight"], m["devs"]["b"]["weight"]), (10, 1))
+
+    def test_check_uses_recorded_mix(self):
+        rs_net.RUN = Fake(self.table())
+        self.store.save_mix(self.mix)
+        self.m.apply(self.mix, self.store)
+        self.store.save_mix({"mode": "balance", "devs": {"wlan0": {"enabled": False, "weight": 1}}})
+        self.assertEqual(self.m.check(self.store), "ok")
+
+    def test_watch_step_reapplies_recorded_mix(self):
+        rs_net.RUN = Fake(self.table())
+        self.m.apply(self.mix, self.store)
+        self.store.save_mix({"mode": "off", "devs": {}})
+        rs_net.RUN = Fake(self.table([(["ip", "-4", "route", "show"], (0, "default via 10.0.0.9 dev eth0 metric 100\ndefault via 192.168.1.1 dev wlan0 metric 600\n"))]))
+        self.assertEqual(self.m.watch_step(self.store), "reapply")
+        self.assertEqual(self.store.get_mix_applied()["mix"], self.mix)
+
+    def test_watch_step_clear_errors_raise(self):
+        rs_net.RUN = Fake(self.table())
+        self.m.apply(self.mix, self.store)
+        rs_net.RUN = Fake(self.table([
+            (["ip", "-4", "route", "flush"], (1, "weird failure")),
+            (["ip", "-4", "route", "show"], (0, "default via 10.0.0.1 dev eth0 metric 100\n"))]))
+        with self.assertRaises(RuntimeError):
+            self.m.watch_step(self.store)
+        self.assertTrue(self.store.get_mix_applied())
+
+    def test_clear_unknown_connection_ok(self):
+        self.store.save_mix_applied({"kind": "gaming", "gaming_prev": {"u1": ["1", "2"]}})
+        def f(argv):
+            if argv[:3] == ["nmcli", "connection", "modify"]:
+                return (10, "Error: unknown connection 'u1'.")
+            return (0, "")
+        rs_net.RUN = f
+        self.assertEqual(self.m.clear(self.store), [])
+
+
 if __name__ == "__main__":
     unittest.main()

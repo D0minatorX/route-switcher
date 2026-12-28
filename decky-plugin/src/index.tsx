@@ -5,6 +5,7 @@ import { FaRoute } from "react-icons/fa";
 import * as api from "./api";
 import { AppPickerButton, AppPickerModal } from "./components/AppPicker";
 import { DestinationList } from "./components/DestinationList";
+import { MixPanel } from "./components/MixPanel";
 import { RouteSelector } from "./components/RouteSelector";
 import { SplitModeSelector } from "./components/SplitModeSelector";
 import { StatusCard } from "./components/StatusCard";
@@ -75,6 +76,9 @@ function Panel() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+      <PanelSection title="Mix connections">
+        <MixPanel busy={busy} act={act} />
+      </PanelSection>
       <PanelSection title="Split tunnel">
         <SplitModeSelector mode={sp.mode} busy={busy} summary={summary}
           onChange={(m: SplitMode) => act(() => api.setSplitMode(m), "Saved")} />
@@ -105,7 +109,7 @@ function Panel() {
       <PanelSection title="Updates">
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.8 }}>
-            Version {upd?.current ?? "0.0.1"}{updMsg ? ` - ${updMsg}` : ""}
+            Version {upd?.current ?? "0.0.2"}{updMsg ? ` - ${updMsg}` : ""}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>

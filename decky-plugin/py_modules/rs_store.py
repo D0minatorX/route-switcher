@@ -10,6 +10,7 @@ import os
 import tempfile
 
 DEFAULT_SPLIT = {"version": 1, "mode": "off", "apps": {}, "cidrs": [], "domains_ignored": True}
+DEFAULT_MIX = {"mode": "off", "devs": {}}
 APP_ROUTES = ("system", "vpn", "direct", "wifi", "ethernet")
 
 
@@ -135,6 +136,46 @@ class Store:
 
     def save_applied(self, data):
         p = os.path.join(self.own_dir, "split-applied.json")
+        if data:
+            atomic_write(p, data)
+        elif os.path.exists(p):
+            os.unlink(p)
+
+    def get_mix(self):
+        data = read_json(self._cfg("mix.json"), None)
+        out = {"mode": "off", "devs": {}}
+        if isinstance(data, dict):
+            if data.get("mode") in ("off", "balance", "gaming"):
+                out["mode"] = data["mode"]
+            if isinstance(data.get("devs"), dict):
+                for k, v in data["devs"].items():
+                    v = v if isinstance(v, dict) else {}
+                    try:
+                        w = int(v.get("weight", 1))
+                    except (TypeError, ValueError):
+                        w = 1
+                    out["devs"][str(k)] = {"enabled": bool(v.get("enabled")), "weight": max(1, min(10, w))}
+        return out
+
+    def save_mix(self, mix):
+        mode = mix.get("mode")
+        if mode not in ("off", "balance", "gaming"):
+            raise ValueError("Invalid mode")
+        devs = {}
+        for k, v in (mix.get("devs") or {}).items():
+            try:
+                w = int(v.get("weight", 1))
+            except (TypeError, ValueError):
+                w = 1
+            devs[str(k)] = {"enabled": bool(v.get("enabled")), "weight": max(1, min(10, w))}
+        atomic_write(self._cfg("mix.json"), {"mode": mode, "devs": devs})
+
+    def get_mix_applied(self):
+        d = read_json(os.path.join(self.own_dir, "mix-applied.json"), {})
+        return d if isinstance(d, dict) else {}
+
+    def save_mix_applied(self, data):
+        p = os.path.join(self.own_dir, "mix-applied.json")
         if data:
             atomic_write(p, data)
         elif os.path.exists(p):
