@@ -19,7 +19,7 @@ const DESKTOP: &str = "[Desktop Entry]\nType=Application\nName=Route Switcher\nC
 const BINARY_LIMIT: u64 = 128 * 1024 * 1024;
 const ICON_LIMIT: u64 = 8 * 1024 * 1024;
 const ICON_SIZES: [u16; 10] = [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024];
-const DECKY_FILES: [&str; 8] = [
+const DECKY_FILES: [&str; 9] = [
     "plugin.json",
     "main.py",
     "package.json",
@@ -28,6 +28,7 @@ const DECKY_FILES: [&str; 8] = [
     "py_modules/rs_net.py",
     "py_modules/rs_split.py",
     "py_modules/rs_store.py",
+    "py_modules/rs_update.py",
 ];
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 

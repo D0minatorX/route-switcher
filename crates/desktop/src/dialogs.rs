@@ -559,6 +559,12 @@ impl Ui {
         let (d, b) = sheet("Decky plugin", 560, 360);
         self.guard(&b);
         b.append(&label("Decky plugin", "title-2"));
+        let update_text = match st.update() {
+            decky::UpdateState::Version { installed, bundled } => format!(
+                "Update available (installed {installed} \u{2192} bundled {bundled}). Administrator authorization is required and Decky Loader restarts."
+            ),
+            _ => "Plugin files differ from this app. Update to sync them. Administrator authorization is required and Decky Loader restarts.".to_string(),
+        };
         let (text, action) = match (&st.homebrew, &st.source) {
             (None, _) => (
                 "Decky Loader was not found on this computer. Install it from https://decky.xyz, then reopen this window. The plugin also works on its own without this app.",
@@ -567,6 +573,10 @@ impl Ui {
             (_, None) => (
                 "The bundled plugin files were not found next to this app. Reinstall Route Switcher from the full release bundle.",
                 None,
+            ),
+            (_, _) if st.installed && st.update() != decky::UpdateState::UpToDate => (
+                update_text.as_str(),
+                Some("Update plugin"),
             ),
             (_, _) if st.installed => (
                 "The Route Switcher plugin is installed in Decky Loader. Reinstall to update it, or remove it. Administrator authorization is required and Decky Loader restarts.",

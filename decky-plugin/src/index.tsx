@@ -8,13 +8,32 @@ import { DestinationList } from "./components/DestinationList";
 import { RouteSelector } from "./components/RouteSelector";
 import { SplitModeSelector } from "./components/SplitModeSelector";
 import { StatusCard } from "./components/StatusCard";
-import type { Result, SplitMode, Status } from "./types";
+import type { Result, SplitMode, Status, UpdateInfo } from "./types";
 
 function Panel() {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [upd, setUpd] = useState<UpdateInfo | null>(null);
+  const [updMsg, setUpdMsg] = useState("");
   const alive = useRef(true);
+
+  const checkNow = async () => {
+    setBusy(true); setUpdMsg("Checking...");
+    try {
+      const u = await api.checkUpdate();
+      setUpd(u); setUpdMsg(u.message);
+      toaster.toast({ title: "Route Switcher", body: u.message });
+    } catch (e) { setUpdMsg("Check failed"); } finally { setBusy(false); }
+  };
+  const installNow = async () => {
+    setBusy(true); setUpdMsg("Updating...");
+    try {
+      const r = await api.applyUpdate();
+      setUpdMsg(r.message);
+      toaster.toast({ title: r.ok ? "Route Switcher updated" : "Update failed", body: r.message });
+    } catch (e) { setUpdMsg("Update failed"); } finally { setBusy(false); }
+  };
 
   const refresh = useCallback(async () => {
     try { const s = await api.getStatus(); if (alive.current) setStatus(s); } catch { /* keep last */ }
@@ -82,6 +101,23 @@ function Panel() {
             Undo
           </ButtonItem>
         </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="Updates">
+        <PanelSectionRow>
+          <div style={{ fontSize: 12, opacity: 0.8 }}>
+            Version {upd?.current ?? "0.0.1"}{updMsg ? ` - ${updMsg}` : ""}
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={checkNow}>Check for updates</ButtonItem>
+        </PanelSectionRow>
+        {upd?.available && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={installNow}>
+              Update to {upd.latest}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
       </PanelSection>
     </>
   );

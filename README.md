@@ -50,6 +50,8 @@ pkexec "$(realpath dist/route-switcher-install)" --source "$(realpath dist)"
 
 **Decky plugin (Steam Deck):** click **Decky plugin…** beside **Split tunnel…** to install or remove the bundled Game Mode plugin. It detects Decky Loader (https://decky.xyz), asks for administrator authorization and restarts Decky. The plugin works on its own too. Keep `dist/decky-plugin/` with the release bundle.
 
+**Decky plugin updates:** the app dialog shows **Update plugin** when the installed plugin is older than the bundled one. The plugin also has an Updates section that checks GitHub releases and verifies SHA256SUMS before installing.
+
 ## Before you install
 
 The supplied build needs **Linux x86_64, glibc 2.39+, GTK 4.20+, libadwaita 1.6+ and NetworkManager**. Routing features use `nmcli`, `iproute2`, `nftables`, `polkit` and `runuser`. The optional top bar indicator supports **GNOME 51** and uses a small Shell UI bridge; the app, helper and speed monitor are Rust.

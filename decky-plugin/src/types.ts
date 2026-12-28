@@ -13,3 +13,4 @@ export interface Status {
 }
 export interface Result { ok: boolean; message: string }
 export interface SteamApp { id: string; name: string; route: string }
+export interface UpdateInfo { ok: boolean; current: string; latest: string | null; available: boolean; message: string }

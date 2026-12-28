@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "py_modules"))
 import rs_bridge  # noqa: E402
 import rs_net  # noqa: E402
 import rs_split  # noqa: E402
+import rs_update  # noqa: E402
 from rs_store import Store  # noqa: E402
 
 
@@ -179,6 +180,16 @@ class Plugin:
                 raise RuntimeError("Desktop app not found")
             copied = store.import_own_once()
             return {"ok": True, "message": "Copied: " + (", ".join(copied) or "nothing newer")}
+        return await self._safe(work)
+
+    async def check_update(self):
+        return await asyncio.to_thread(
+            rs_update.check, os.path.dirname(os.path.abspath(__file__)), decky.DECKY_PLUGIN_SETTINGS_DIR)
+
+    async def apply_update(self):
+        def work():
+            r = rs_update.apply(os.path.dirname(os.path.abspath(__file__)), decky.DECKY_PLUGIN_SETTINGS_DIR)
+            return r
         return await self._safe(work)
 
     async def _safe(self, fn):

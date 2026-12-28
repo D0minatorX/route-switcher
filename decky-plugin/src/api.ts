@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { Result, SplitMode, Status, SteamApp } from "./types";
+import type { Result, UpdateInfo, SplitMode, Status, SteamApp } from "./types";
 
 export const getStatus = callable<[], Status>("get_status");
 export const setPreference = callable<[string], Result>("set_preference");
@@ -12,3 +12,5 @@ export const clearSplit = callable<[], Result>("clear_split");
 export const undo = callable<[], Result>("undo");
 export const listApps = callable<[], SteamApp[]>("list_apps");
 export const setAppRoute = callable<[string, string], Result>("set_app_route");
+export const checkUpdate = callable<[], UpdateInfo>("check_update");
+export const applyUpdate = callable<[], Result>("apply_update");

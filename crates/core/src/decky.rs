@@ -53,6 +53,80 @@ pub fn source_candidates(exe: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// Version string from a plugin folder's package.json.
+pub fn plugin_version(dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    v.get("version")?.as_str().map(str::to_owned)
+}
+
+fn parse_semver(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v')
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(|p| p.parse().unwrap_or(0))
+        .collect()
+}
+
+/// True when `a` is a different (semver-wise) version than `b`.
+pub fn versions_differ(a: &str, b: &str) -> bool {
+    let (mut x, mut y) = (parse_semver(a), parse_semver(b));
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    x != y
+}
+
+/// Stable content hash of the files Decky loads.
+pub fn content_hash(dir: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in ["plugin.json", "main.py", "dist/index.js"] {
+        std::fs::read(dir.join(f)).ok()?.hash(&mut h);
+    }
+    Some(h.finish())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    NotInstalled,
+    UpToDate,
+    /// Installed and bundled versions differ.
+    Version { installed: String, bundled: String },
+    /// Same version but files differ.
+    Files,
+}
+
+pub fn update_state(installed_dir: &Path, bundled_dir: &Path) -> UpdateState {
+    if !installed_dir.join("plugin.json").is_file() {
+        return UpdateState::NotInstalled;
+    }
+    let (i, b) = (plugin_version(installed_dir), plugin_version(bundled_dir));
+    if let (Some(i), Some(b)) = (&i, &b)
+        && versions_differ(i, b)
+    {
+        return UpdateState::Version {
+            installed: i.clone(),
+            bundled: b.clone(),
+        };
+    }
+    if content_hash(installed_dir) != content_hash(bundled_dir) {
+        return UpdateState::Files;
+    }
+    UpdateState::UpToDate
+}
+
+impl DeckyStatus {
+    pub fn update(&self) -> UpdateState {
+        match (&self.homebrew, &self.source) {
+            (Some(h), Some(s)) => update_state(&h.join("plugins").join(PLUGIN_NAME), s),
+            _ => UpdateState::NotInstalled,
+        }
+    }
+}
+
 pub fn status(home: &Path, deck_root: &Path, candidates: &[PathBuf]) -> DeckyStatus {
     let homebrew = find_homebrew(home, deck_root);
     let installed = homebrew.as_ref().is_some_and(|h| {
@@ -194,5 +268,37 @@ mod tests {
         };
         let r = |_: &str, _: &[&str]| -> Outcome<String> { Err("denied".into()) };
         assert_eq!(install_with(&r, &st), Err("denied".into()));
+    }
+
+    fn write_plugin(dir: &Path, ver: &str, js: &str) {
+        plugin(dir);
+        fs::write(dir.join("package.json"), format!(r#"{{"version":"{ver}"}}"#)).unwrap();
+        fs::write(dir.join("dist/index.js"), js).unwrap();
+    }
+
+    #[test]
+    fn update_state_detects_version_and_file_changes() {
+        let t = tempfile::tempdir().unwrap();
+        let (i, b) = (t.path().join("i"), t.path().join("b"));
+        write_plugin(&b, "0.0.2", "a");
+        assert_eq!(update_state(&i, &b), UpdateState::NotInstalled);
+        write_plugin(&i, "0.0.1", "a");
+        assert_eq!(
+            update_state(&i, &b),
+            UpdateState::Version {
+                installed: "0.0.1".into(),
+                bundled: "0.0.2".into()
+            }
+        );
+        write_plugin(&i, "0.0.2", "a");
+        assert_eq!(update_state(&i, &b), UpdateState::UpToDate);
+        write_plugin(&i, "0.0.2", "changed");
+        assert_eq!(update_state(&i, &b), UpdateState::Files);
+    }
+
+    #[test]
+    fn semver_compare_ignores_padding_and_prefix() {
+        assert!(!versions_differ("v1.0", "1.0.0"));
+        assert!(versions_differ("0.0.1", "0.0.10"));
     }
 }
