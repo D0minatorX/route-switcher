@@ -7,6 +7,7 @@ When the desktop app is absent, the plugin keeps these in its own settings dir.
 """
 import json
 import os
+import stat
 import tempfile
 
 DEFAULT_SPLIT = {"version": 1, "mode": "off", "apps": {}, "cidrs": [], "domains_ignored": True}
@@ -14,24 +15,137 @@ DEFAULT_MIX = {"mode": "off", "devs": {}}
 APP_ROUTES = ("system", "vpn", "direct", "wifi", "ethernet")
 
 
-def atomic_write(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".rs-")
+def _open_dir(path, create=False):
+    """Open directory `path` one component at a time and return its fd.
+
+    Used when running as root inside user-writable trees: a symlink is followed
+    only if root owns it or its owner also owns the target. Created directories
+    get the owner of their parent."""
+    parts = [p for p in os.path.abspath(path).split("/") if p]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    links = 0
+    try:
+        while parts:
+            name = parts.pop(0)
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                parent = os.fstat(fd)
+                os.mkdir(name, 0o755, dir_fd=fd)
+                child = os.open(name, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                os.fchown(fd, parent.st_uid, parent.st_gid)
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                links += 1
+                if links > 16:
+                    raise PermissionError("Too many symlinks in " + path)
+                if st.st_uid == 0 and os.fstat(fd).st_uid == 0:
+                    # root's link in root's directory cannot be swapped by a user
+                    target = os.readlink(name, dir_fd=fd)
+                    parts = [p for p in target.split("/") if p not in ("", ".")] + parts
+                    if target.startswith("/"):
+                        root = os.open("/", flags)
+                        os.close(fd)
+                        fd = root
+                    continue
+                # Check the directory actually opened, so swapping the link cannot help.
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                if st.st_uid == 0 or os.fstat(child).st_uid != st.st_uid:
+                    os.close(child)
+                    raise PermissionError("Refusing unsafe symlink in " + path)
+                os.close(fd)
+                fd = child
+                continue
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def write_text(path, text):
+    """Atomically replace `path`; as root the file belongs to its directory's owner."""
+    parent, name = os.path.split(os.path.abspath(path))
+    if os.geteuid() != 0:
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=".rs-")
+        dfd = None
+    else:
+        dfd = _open_dir(parent, create=True)
+        tmp = ".rs-" + os.urandom(8).hex()
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        except BaseException:
+            os.close(dfd)
+            raise
     try:
         with os.fdopen(fd, "w") as fh:
-            json.dump(data, fh, indent=2)
+            fh.write(text)
             fh.flush()
+            if dfd is not None:
+                owner = os.fstat(dfd)
+                os.fchown(fh.fileno(), owner.st_uid, owner.st_gid)
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        os.replace(tmp, path if dfd is None else name, src_dir_fd=dfd, dst_dir_fd=dfd)
     except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
         raise
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def atomic_write(path, data):
+    write_text(path, json.dumps(data, indent=2))
+
+
+def remove_file(path):
+    if os.geteuid() != 0:
+        if os.path.exists(path):
+            os.unlink(path)
+        return
+    parent, name = os.path.split(os.path.abspath(path))
+    try:
+        dfd = _open_dir(parent)
+    except FileNotFoundError:
+        return
+    try:
+        os.unlink(name, dir_fd=dfd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(dfd)
+
+
+def _open_read(path):
+    if os.geteuid() != 0:
+        return open(path)
+    # As root, never read through a symlink: contents may be copied to user files.
+    parent, name = os.path.split(os.path.abspath(path))
+    dfd = _open_dir(parent)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("Not a regular file: " + path)
+    return os.fdopen(fd)
 
 
 def read_json(path, default):
     try:
-        with open(path) as fh:
+        with _open_read(path) as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return default
@@ -127,8 +241,8 @@ class Store:
     def save_original(self, data):
         if data:
             atomic_write(self._state("original.json"), data)
-        elif os.path.exists(self._state("original.json")):
-            os.unlink(self._state("original.json"))
+        else:
+            remove_file(self._state("original.json"))
 
     # applied-rule record for recovery after crash/reboot (plugin-private)
     def get_applied(self):
@@ -138,8 +252,8 @@ class Store:
         p = os.path.join(self.own_dir, "split-applied.json")
         if data:
             atomic_write(p, data)
-        elif os.path.exists(p):
-            os.unlink(p)
+        else:
+            remove_file(p)
 
     def get_mix(self):
         data = read_json(self._cfg("mix.json"), None)
@@ -178,5 +292,5 @@ class Store:
         p = os.path.join(self.own_dir, "mix-applied.json")
         if data:
             atomic_write(p, data)
-        elif os.path.exists(p):
-            os.unlink(p)
+        else:
+            remove_file(p)

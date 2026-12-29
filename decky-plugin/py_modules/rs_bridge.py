@@ -1,6 +1,7 @@
 """Detect the Route Switcher desktop app so both share one config."""
 import os
 import re
+import stat
 import subprocess
 
 from rs_net import run
@@ -32,10 +33,36 @@ def _process_running():
     return False
 
 
+def _root_only(path):
+    """True if root owns `path` and all its parents and nobody else can write them."""
+    while True:
+        st = os.stat(path)
+        if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return False
+        if path == "/":
+            return True
+        path = os.path.dirname(path)
+
+
+def _run_as_owner(binary):
+    """As root, run the probed binary as its file owner, never as root on trust."""
+    try:
+        path = os.path.realpath(binary)
+        st = os.stat(path)
+        if st.st_uid == 0 and not _root_only(path):
+            return 1, ""
+        env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+        p = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5,
+                           user=st.st_uid, group=st.st_gid, extra_groups=[], env=env)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 1, ""
+    return p.returncode, p.stdout
+
+
 def _version(binary):
     if not binary:
         return None
-    rc, txt = run([binary, "--version"])
+    rc, txt = _run_as_owner(binary) if os.geteuid() == 0 else run([binary, "--version"])
     m = re.search(r"\d+\.\d+\.\d+", txt) if rc == 0 else None
     return m.group(0) if m else None
 

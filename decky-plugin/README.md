@@ -8,7 +8,7 @@ Standalone Decky plugin: pick the preferred connection (Wi-Fi/Ethernet) and spli
 3. Decky settings -> Developer -> "Install plugin from ZIP", pick the zip (or unzip into `~/homebrew/plugins/`).
 4. Open the Quick Access menu (...) -> Route Switcher.
 
-The backend runs as root (`_root` flag), so no polkit prompts. It only uses `nmcli`, `ip` and python3 stdlib. Rules are tagged (table/priority 5253, route proto 253) and cleared on unload and startup.
+The backend runs as root (`root` flag), so no polkit prompts. It only uses `nmcli`, `ip` and python3 stdlib. Rules are tagged (table/priority 5253, route proto 253) and cleared on unload and startup.
 
 ## Behaviour
 - Split tunnel needs an active VPN. "Only selected via VPN" adds routes via the tunnel; "Everything via VPN except selected" bypasses the VPN for the listed destinations. IPv4 and IPv6 CIDRs are accepted (IPv6 bypass is not set up on the default route).

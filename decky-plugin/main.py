@@ -275,8 +275,11 @@ class Plugin:
         return await self._safe(work)
 
     async def check_update(self):
-        return await asyncio.to_thread(
+        r = await asyncio.to_thread(
             rs_update.check, os.path.dirname(os.path.abspath(__file__)), decky.DECKY_PLUGIN_SETTINGS_DIR)
+        if not r["ok"]:
+            decky.logger.error("update check: %s", r.get("error") or r["message"])
+        return r
 
     async def apply_update(self):
         def work():

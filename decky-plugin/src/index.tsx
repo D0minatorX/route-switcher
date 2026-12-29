@@ -109,7 +109,7 @@ function Panel() {
       <PanelSection title="Updates">
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.8 }}>
-            Version {upd?.current ?? "0.0.2"}{updMsg ? ` - ${updMsg}` : ""}
+            Version {upd?.current ?? "0.0.4"}{updMsg ? ` - ${updMsg}` : ""}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>

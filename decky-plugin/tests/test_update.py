@@ -2,10 +2,12 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "py_modules"))
 import rs_update as U  # noqa: E402
@@ -46,6 +48,32 @@ class T(unittest.TestCase):
 
     def good(self):
         return mkzip({"Route Switcher/plugin.json": "{}", "Route Switcher/package.json": '{"version":"0.0.2"}'})
+
+    def test_ssl_context_uses_existing_bundle(self):
+        real = U.CA_BUNDLES
+        found = [p for p in real if os.path.isfile(p)]
+        if not found:
+            self.skipTest("no system CA bundle")
+        U.CA_BUNDLES = ("/nonexistent", found[0])
+        try:
+            with mock.patch.object(U.ssl, "create_default_context",
+                                   wraps=ssl.create_default_context) as c:
+                ctx = U._ssl_context()
+        finally:
+            U.CA_BUNDLES = real
+        c.assert_called_once_with(cafile=found[0])
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_get_passes_context(self):
+        ctx = object()
+        with mock.patch.object(U, "_ssl_context", return_value=ctx), \
+                mock.patch.object(U.urllib.request, "urlopen") as o:
+            U._get("https://example.invalid/")
+        self.assertIs(o.call_args.kwargs["context"], ctx)
+
+    def test_plugin_runs_as_root(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "plugin.json")) as fh:
+            self.assertIn("root", json.load(fh)["flags"])
 
     def test_compare(self):
         self.assertEqual(U.compare("0.0.10", "0.0.9"), 1)

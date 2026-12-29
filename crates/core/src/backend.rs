@@ -2,29 +2,93 @@ use super::*;
 use crate::network::{field, is_tunnel, physical, tunnel};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::PermissionsExt;
+
+const HELPER: &str = "/usr/local/libexec/route-switcher-netns";
+const VPN_BLOCK: &str = "A VPN is carrying your internet traffic. Disconnect it to combine links.";
+const PING_TARGET: &str = "1.1.1.1";
+const FAILOVER_LIMIT: u8 = 3;
+/// Above NetworkManager's default VPN metric (50), so a VPN route always wins.
+const BALANCE_METRIC: u32 = 99;
+/// Used by earlier builds; still recognised when stopping or restoring.
+const LEGACY_METRIC: u32 = 50;
+/// NetworkManager applies `device modify` asynchronously: 50 x 100 ms.
+const APPLY_POLLS: u8 = 50;
+const APPLY_POLL_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+const HASH_POLICY: &str = "/proc/sys/net/ipv4/fib_multipath_hash_policy";
+
+fn default_weight() -> u8 {
+    1
+}
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct BalanceLink {
     device: String,
     uuid: String,
     gateway: Ipv4Addr,
+    #[serde(default = "default_weight")]
+    weight: u8,
 }
 
-pub(crate) fn speedify() -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("speedify_cli"))
-        .chain([PathBuf::from("/usr/share/speedify/speedify_cli")])
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+/// Ping history of the two saved links, kept between failover ticks.
+#[derive(Default, Clone, Copy)]
+pub struct Failover([LinkHealth; 2]);
+#[derive(Default, Clone, Copy)]
+struct LinkHealth {
+    failures: u8,
+    successes: u8,
 }
-pub(crate) fn balance_candidates(rows: &[Value]) -> Outcome<Vec<Value>> {
-    if rows
-        .iter()
-        .any(|r| is_tunnel(r) && field(r, "state").starts_with("connected"))
-    {
-        return Err("A VPN or tunnel is connected. Keep your current VPN and choose Wi-Fi or Ethernet, or configure a bonding VPN separately.".into());
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    #[default]
+    Keep,
+    Drop,
+    Restore,
+}
+pub(crate) fn failover_steps(
+    state: &mut Failover,
+    connected: [bool; 2],
+    ping: [bool; 2],
+    routed: [bool; 2],
+) -> [Step; 2] {
+    let up = [connected[0] && ping[0], connected[1] && ping[1]];
+    for (i, health) in state.0.iter_mut().enumerate() {
+        if up[i] {
+            health.failures = 0;
+            health.successes = health.successes.saturating_add(1).min(FAILOVER_LIMIT);
+        } else {
+            health.successes = 0;
+            health.failures = if connected[i] {
+                health.failures.saturating_add(1).min(FAILOVER_LIMIT)
+            } else {
+                FAILOVER_LIMIT
+            };
+        }
     }
+    let mut steps = [Step::Keep; 2];
+    if !up[0] && !up[1] {
+        return steps;
+    }
+    for (i, health) in state.0.iter().enumerate() {
+        if health.failures >= FAILOVER_LIMIT && routed[i] {
+            steps[i] = Step::Drop;
+        } else if health.successes >= FAILOVER_LIMIT && !routed[i] {
+            steps[i] = Step::Restore;
+        }
+    }
+    steps
+}
+/// Whether `dev` currently has a hop in a combined default route.
+fn has_balance_route(routes: &[Value], dev: &str) -> bool {
+    let combined = |r: &&Value| r["metric"] == BALANCE_METRIC || r["metric"] == LEGACY_METRIC;
+    routes.iter().filter(combined).any(|route| {
+        route["dev"] == dev
+            || route["nexthops"]
+                .as_array()
+                .is_some_and(|hops| hops.iter().any(|hop| hop["dev"] == dev))
+    })
+}
+
+pub(crate) fn balance_candidates(rows: &[Value]) -> Outcome<Vec<Value>> {
     ["wifi", "ethernet"]
         .iter()
         .map(|kind| {
@@ -41,7 +105,8 @@ pub(crate) fn balance_candidates(rows: &[Value]) -> Outcome<Vec<Value>> {
         })
         .collect()
 }
-pub(crate) fn balance_route(raw: &str) -> Outcome<String> {
+pub(crate) fn balance_route(raw: &str, weight: u8) -> Outcome<String> {
+    check_weight(weight)?;
     let gateway = raw
         .parse::<Ipv4Addr>()
         .map_err(|_| "A usable IPv4 gateway is required")?;
@@ -52,7 +117,16 @@ pub(crate) fn balance_route(raw: &str) -> Outcome<String> {
     {
         return Err("A usable IPv4 gateway is required".into());
     }
-    Ok(format!("0.0.0.0/0 {gateway} 50 weight=1"))
+    Ok(format!(
+        "0.0.0.0/0 {gateway} {BALANCE_METRIC} weight={weight}"
+    ))
+}
+fn check_weight(weight: u8) -> Outcome<()> {
+    if (1..=10).contains(&weight) {
+        Ok(())
+    } else {
+        Err("A link share must be between 1 and 10".into())
+    }
 }
 fn saved_metrics(value: &Value) -> Outcome<[String; 2]> {
     let values = value
@@ -83,20 +157,44 @@ impl Service {
             .collect()
     }
     fn checked_links(&self) -> Outcome<Vec<Value>> {
-        let selected = balance_candidates(&self.devices()?)?;
-        // A live kernel tunnel can be managed outside NetworkManager.
-        let links = self.ip_rows(&["-j", "-d", "link", "show"])?;
-        if links.iter().any(|link| {
-            tunnel(field(&link["linkinfo"], "info_kind"))
-                && link["flags"]
-                    .as_array()
-                    .is_some_and(|f| f.iter().any(|v| v == "UP"))
-        }) {
-            return Err("A VPN or tunnel is active. Combining interfaces was cancelled.".into());
+        let rows = self.devices()?;
+        let selected = balance_candidates(&rows)?;
+        if self.vpn_routed(&rows)? {
+            return Err(VPN_BLOCK.into());
         }
         Ok(selected)
     }
+    /// True only when a default (or half-default) route leaves through a tunnel, so an idle
+    /// private network such as Tailscale is allowed while full VPNs and exit nodes are not.
+    pub(crate) fn vpn_routed(&self, rows: &[Value]) -> Outcome<bool> {
+        let routes = self.ip_rows(&["-j", "-4", "route", "show", "table", "all"])?;
+        // A live kernel tunnel can be managed outside NetworkManager.
+        let links = self.ip_rows(&["-j", "-d", "link", "show"])?;
+        let tunnelled = |dev: &str| {
+            rows.iter().any(|r| r["device"] == dev && is_tunnel(r))
+                || links.iter().any(|link| {
+                    link["ifname"] == dev && tunnel(field(&link["linkinfo"], "info_kind"))
+                })
+        };
+        Ok(routes
+            .iter()
+            .filter(|r| {
+                matches!(
+                    field(r, "dst"),
+                    "default" | "0.0.0.0/0" | "0.0.0.0/1" | "128.0.0.0/1"
+                )
+            })
+            .any(|route| {
+                tunnelled(field(route, "dev"))
+                    || route["nexthops"]
+                        .as_array()
+                        .is_some_and(|hops| hops.iter().any(|h| tunnelled(field(h, "dev"))))
+            }))
+    }
     fn balance_active(&self, expected: &[BalanceLink]) -> Outcome<bool> {
+        self.balance_active_at(expected, BALANCE_METRIC)
+    }
+    fn balance_active_at(&self, expected: &[BalanceLink], metric: u32) -> Outcome<bool> {
         if expected.len() != 2 || expected[0].device == expected[1].device {
             return Ok(false);
         }
@@ -105,13 +203,14 @@ impl Service {
             let Some(hops) = route["nexthops"].as_array() else {
                 return false;
             };
-            route["metric"] == 50
+            route["metric"] == metric
                 && hops.len() == expected.len()
                 && expected.iter().all(|link| {
                     hops.iter().any(|hop| {
                         hop["dev"] == link.device
                             && hop["gateway"] == link.gateway.to_string()
-                            && hop.get("weight").is_none_or(|weight| weight == 1)
+                            && hop.get("weight").and_then(Value::as_u64).unwrap_or(1)
+                                == u64::from(link.weight)
                     })
                 })
         }))
@@ -125,7 +224,7 @@ impl Service {
         Ok(serde_json::from_value(saved["balance_links"].clone()).unwrap_or_default())
     }
     fn links_active(&self, links: &[BalanceLink], rows: &[Value]) -> Outcome<bool> {
-        if !self.balance_active(links)? {
+        if !self.balance_active(links)? && !self.balance_active_at(links, LEGACY_METRIC)? {
             return Ok(false);
         }
         for (link, kind) in links.iter().zip(["wifi", "ethernet"]) {
@@ -142,10 +241,15 @@ impl Service {
         }
         Ok(true)
     }
-    fn balance(&self, restore: Option<&[BalanceLink]>) -> Outcome<String> {
+    fn balance(&self, restore: Option<&[BalanceLink]>, weights: [u8; 2]) -> Outcome<String> {
+        // A rollback must reproduce the saved shares exactly.
+        let weights = match restore {
+            Some([first, second]) => [first.weight, second.weight],
+            _ => weights,
+        };
         let rows = self.checked_links()?;
         let mut plan = Vec::new();
-        for row in &rows {
+        for (row, weight) in rows.iter().zip(weights) {
             let dev = field(row, "device");
             let connectivity =
                 self.nm(&["-g", "GENERAL.IP4-CONNECTIVITY", "device", "show", dev])?;
@@ -155,7 +259,7 @@ impl Service {
                 ));
             }
             let gw = self.nm(&["-g", "IP4.GATEWAY", "device", "show", dev])?;
-            let route = balance_route(gw.lines().next().unwrap_or(""))?;
+            let route = balance_route(gw.lines().next().unwrap_or(""), weight)?;
             let uuid = self.nm(&["-g", "GENERAL.CON-UUID", "device", "show", dev])?;
             let get = |key| self.nm(&["-g", key, "connection", "show", "uuid", &uuid]);
             let table = get("ipv4.route-table")?;
@@ -171,9 +275,15 @@ impl Service {
                     device: dev.into(),
                     uuid,
                     gateway: gw.lines().next().unwrap().parse().map_err(err)?,
+                    weight,
                 },
                 route,
             ));
+        }
+        // Asked before the recheck, which then also covers time spent at the password prompt.
+        // A rollback runs in the same boot, where the policy is already set.
+        if restore.is_none() {
+            self.command("/usr/bin/pkexec", &[HELPER, "--multipath", "on"])?;
         }
         let current = self.checked_links()?;
         if current
@@ -195,10 +305,20 @@ impl Service {
                 if self.nm(&["-g", "GENERAL.CON-UUID", "device", "show", dev])? != link.uuid {
                     return Err("The active connection changed during setup.".into());
                 }
+                // `+ipv4.routes` appends, so an earlier share has to be cleared first.
+                let live = self.ip_rows(&["-j", "-4", "route", "show", "default"])?;
+                if has_balance_route(&live, dev) {
+                    self.nm(&["device", "reapply", dev])?;
+                }
                 self.nm(&["device", "modify", dev, "+ipv4.routes", route])?;
             }
-            if !self.balance_active(&expected)? {
-                return Err("NetworkManager did not produce the combined IPv4 route.".into());
+            let mut polls = 1;
+            while !self.balance_active(&expected)? {
+                if polls == APPLY_POLLS {
+                    return Err("NetworkManager did not produce the combined IPv4 route.".into());
+                }
+                polls += 1;
+                std::thread::sleep(APPLY_POLL_DELAY);
             }
             if restore.is_none() {
                 write_json(
@@ -217,21 +337,142 @@ impl Service {
             };
             return Err(format!("{e} {recovery}"));
         }
-        Ok("IPv4 load balancing is active for this session. Reconnects or restarts restore saved priorities. IPv6 is unchanged.".into())
+        Ok("Wi-Fi and Ethernet are combined. A failed link is skipped while Route Switcher is running. IPv6 is unchanged.".into())
     }
-    fn bond(&self) -> Outcome<String> {
-        self.checked_links()?;
-        let cli = speedify().ok_or(
-            "Install and sign in to Speedify first. Combined speed requires a bonding service.",
+    pub fn apply_balance(&self, wifi: u8, ethernet: u8) -> Outcome<String> {
+        check_weight(wifi)?;
+        check_weight(ethernet)?;
+        let _lock = self.lock()?;
+        self.balance(None, [wifi, ethernet])
+    }
+    pub fn stop_balance(&self) -> Outcome<String> {
+        let _lock = self.lock()?;
+        self.stop_balance_locked()
+    }
+    fn stop_balance_locked(&self) -> Outcome<String> {
+        // Reapplying an unplugged link fails harmlessly, so judge by the routes left behind.
+        let errors = self
+            .read_balance_links()?
+            .iter()
+            .filter_map(|link| {
+                self.nm(&["device", "reapply", &link.device])
+                    .err()
+                    .map(|e| (link.device.clone(), e))
+            })
+            .collect::<Vec<_>>();
+        write_json(
+            &self.paths.state.join("preference.json"),
+            &json!({"mode":"system"}),
         )?;
-        let cli = cli.to_str().ok_or("Invalid Speedify executable path")?;
-        self.command(cli, &["mode", "speed"])?;
-        self.command(cli, &["connect"])?;
-        let state: Value = serde_json::from_str(&self.command(cli, &["state"])?).map_err(err)?;
-        if state["state"] != "CONNECTED" {
-            return Err("Speedify has not confirmed a connected bonding session. Check the provider application.".into());
+        let routes = self.ip_rows(&["-j", "-4", "route", "show", "default"]);
+        let failures = errors
+            .into_iter()
+            .filter(|(dev, _)| routes.as_ref().map_or(true, |r| has_balance_route(r, dev)))
+            .map(|(dev, e)| format!("{dev}: {e}"))
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok("Stopped combining Wi-Fi and Ethernet.".into())
+        } else {
+            Err(format!(
+                "Stopped combining, but a link could not be reapplied: {}",
+                failures.join("; ")
+            ))
         }
-        Ok("Speedify reports connected in Speed mode. Check its adapter status to confirm both links participate.".into())
+    }
+    /// Saved links which are currently missing from the combined route.
+    pub(crate) fn dropped_links(&self) -> Outcome<Vec<String>> {
+        let routes = self.ip_rows(&["-j", "-4", "route", "show", "default"])?;
+        Ok(self
+            .read_balance_links()?
+            .into_iter()
+            .filter(|link| !has_balance_route(&routes, &link.device))
+            .map(|link| link.device)
+            .collect())
+    }
+    /// One failover check. Blocks on pings, so callers keep it off the UI thread.
+    pub fn failover_tick(&self, state: &mut Failover) -> Outcome<Option<String>> {
+        if self.saved_mode()? != "balance" {
+            *state = Failover::default();
+            return Ok(None);
+        }
+        let links = self.read_balance_links()?;
+        if links.len() != 2 {
+            return Ok(None);
+        }
+        // The helper's sysctl does not survive a reboot.
+        let policy = self.command("cat", &[HASH_POLICY]);
+        if policy.ok().as_deref().map(str::trim) != Some("1") {
+            let _lock = self.lock()?;
+            if self.saved_mode()? != "balance" {
+                return Ok(None);
+            }
+            self.stop_balance_locked()?;
+            return Ok(Some(
+                "The multipath setting was reset (for example by a reboot), so combining was stopped. Combine the links again."
+                    .into(),
+            ));
+        }
+        let rows = self.devices()?;
+        if self.vpn_routed(&rows)? {
+            let _lock = self.lock()?;
+            if self.saved_mode()? != "balance" {
+                return Ok(None);
+            }
+            self.stop_balance_locked()?;
+            return Ok(Some(
+                "A VPN took over your internet traffic, so combining was stopped.".into(),
+            ));
+        }
+        let connected = [0, 1].map(|i| {
+            rows.iter().any(|r| {
+                r["device"] == links[i].device && r["state"] == "connected" && r["carrier"] != false
+            })
+        });
+        let ping = [0, 1].map(|i| {
+            connected[i]
+                && self
+                    .command(
+                        "ping",
+                        &["-n", "-c1", "-W4", "-I", &links[i].device, PING_TARGET],
+                    )
+                    .is_ok()
+        });
+        // Pings ran unlocked. The user may have stopped or recombined in the meantime.
+        let Ok(_lock) = self.lock() else {
+            return Ok(None);
+        };
+        if self.saved_mode()? != "balance" || self.read_balance_links()? != links {
+            return Ok(None);
+        }
+        let routes = self.ip_rows(&["-j", "-4", "route", "show", "default"])?;
+        let routed = [0, 1].map(|i| has_balance_route(&routes, &links[i].device));
+        let mut message = None;
+        for (link, step) in links
+            .iter()
+            .zip(failover_steps(state, connected, ping, routed))
+        {
+            let dev = link.device.as_str();
+            match step {
+                Step::Keep => {}
+                Step::Drop => {
+                    // A disconnected device cannot be reapplied; NetworkManager drops its route.
+                    let _ = self.nm(&["device", "reapply", dev]);
+                    message = Some(format!("{dev} stopped responding and is skipped for now."));
+                }
+                Step::Restore => {
+                    let value = |key| self.nm(&["-g", key, "device", "show", dev]);
+                    if value("GENERAL.CON-UUID")? == link.uuid
+                        && value("IP4.GATEWAY")?.lines().next()
+                            == Some(link.gateway.to_string().as_str())
+                    {
+                        let route = balance_route(&link.gateway.to_string(), link.weight)?;
+                        self.nm(&["device", "modify", dev, "+ipv4.routes", &route])?;
+                        message = Some(format!("{dev} is back and combined again."));
+                    }
+                }
+            }
+        }
+        Ok(message)
     }
     pub fn apply(&self, mode: &str) -> Outcome<String> {
         validate_mode(mode)?;
@@ -245,10 +486,8 @@ impl Service {
     ) -> Outcome<String> {
         validate_mode(mode)?;
         let previous_mode = self.saved_mode()?;
-        match mode {
-            "balance" => return self.balance(None),
-            "bond" => return self.bond(),
-            _ => {}
+        if mode == "balance" {
+            return self.balance(None, [1, 1]);
         }
         let backup = self.paths.state.join("original.json");
         let mut original = read_json(&backup, json!({}))?;
@@ -348,7 +587,7 @@ impl Service {
             if let Some(links) = previous_balance.as_ref() {
                 let restore = (|| {
                     if !self.links_active(links, &self.devices()?)? {
-                        self.balance(Some(links))?;
+                        self.balance(Some(links), [1, 1])?;
                     }
                     if !self.links_active(links, &self.devices()?)? {
                         return Err(
@@ -396,7 +635,7 @@ impl Service {
     }
 }
 fn validate_mode(mode: &str) -> Outcome<()> {
-    if matches!(mode, "wifi" | "ethernet" | "restore" | "balance" | "bond") {
+    if matches!(mode, "wifi" | "ethernet" | "restore" | "balance") {
         Ok(())
     } else {
         Err("Unknown internet preference".into())

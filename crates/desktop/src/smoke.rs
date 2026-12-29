@@ -353,10 +353,10 @@ async fn exercise(ui: &Rc<Ui>, dir: Option<&Path>) -> Result<(), String> {
     check(!ui.busy.get(), "Preview contacted GitHub")?;
     capture(&ui.win, dir, "setup").await?;
     dismiss(ui, &d).await?;
-    ui.bond();
+    ui.combine();
     pause(230).await;
-    let d = ui.win.visible_dialog().ok_or("Bonding dialog missing")?;
-    capture(&ui.win, dir, "bonding").await?;
+    let d = ui.win.visible_dialog().ok_or("Combine dialog missing")?;
+    capture(&ui.win, dir, "combine").await?;
     dismiss(ui, &d).await?;
     ui.about();
     pause(230).await;

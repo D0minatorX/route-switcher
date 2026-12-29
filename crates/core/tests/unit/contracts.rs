@@ -379,18 +379,290 @@ fn metric_backup_survives_switches_and_failed_restore() {
     assert_eq!(ops.lock().unwrap().last().unwrap(), "e-id -1 600");
 }
 #[test]
-fn balance_blocks_connected_tunnels_and_loopback_gateways() {
-    let data = json!([{"type":"tun","state":"connected (externally)","device":"tailscale0"}]);
-    assert!(
-        backend::balance_candidates(data.as_array().unwrap())
-            .unwrap_err()
-            .contains("VPN")
-    );
-    assert!(backend::balance_route("127.0.0.1").is_err());
+fn balance_guard_only_blocks_tunnels_that_carry_the_default_route() {
+    let dir = tempdir().unwrap();
+    let rows = [json!({"type":"tun","state":"connected (externally)","device":"tailscale0"})];
+    for (dst, dev, blocked) in [
+        ("100.64.0.0/10", "tailscale0", false),
+        ("default", "wlan0", false),
+        ("default", "tailscale0", true),
+        ("0.0.0.0/1", "wg0", true),
+        ("128.0.0.0/1", "wg0", true),
+    ] {
+        let service = with_overrides(fixture(dir.path(), false), move |_, args| match args {
+            ["-j", "-4", "route", "show", "table", "all"] => {
+                Some(Ok(json!([{"dst":dst,"dev":dev,"table":"52"}]).to_string()))
+            }
+            _ => None,
+        });
+        assert_eq!(service.vpn_routed(&rows).unwrap(), blocked, "{dst} {dev}");
+    }
+}
+#[test]
+fn balance_route_validates_gateway_and_share() {
+    assert!(backend::balance_route("127.0.0.1", 1).is_err());
+    assert!(backend::balance_route("192.0.2.1", 0).is_err());
+    assert!(backend::balance_route("192.0.2.1", 11).is_err());
     assert_eq!(
-        backend::balance_route("192.0.2.1").unwrap(),
-        "0.0.0.0/0 192.0.2.1 50 weight=1"
+        backend::balance_route("192.0.2.1", 3).unwrap(),
+        "0.0.0.0/0 192.0.2.1 99 weight=3"
     );
+}
+#[derive(Default)]
+struct Multipath {
+    hops: Vec<(String, u64)>,
+    log: Vec<String>,
+    deny_pkexec: bool,
+    unplugged: bool,
+    silent: Vec<String>,
+    tunnel_default: bool,
+    other_gateway: bool,
+    stale_reads: u8,
+    policy_reset: bool,
+    metric: u32,
+}
+fn multipath(home: &Path) -> (Service, Arc<std::sync::Mutex<Multipath>>) {
+    let state = Arc::new(std::sync::Mutex::new(Multipath {
+        metric: 99,
+        ..Multipath::default()
+    }));
+    let shared = state.clone();
+    let mut service = Service::with_home(home.to_owned());
+    service.runner = Arc::new(move |cmd, args| {
+        let mut net = shared.lock().unwrap();
+        if cmd == "/usr/bin/pkexec" {
+            net.log.push(format!("pkexec {}", args.join(" ")));
+            return if net.deny_pkexec {
+                Err("dismissed".into())
+            } else {
+                Ok(String::new())
+            };
+        }
+        if cmd == "cat" {
+            return Ok(if net.policy_reset { "0\n" } else { "1\n" }.into());
+        }
+        if cmd == "ping" {
+            let dev = args[args.len() - 2];
+            return if net.silent.iter().any(|d| d == dev) {
+                Err("no reply".into())
+            } else {
+                Ok(String::new())
+            };
+        }
+        if cmd == "ip" {
+            return Ok(match args {
+                ["-j", "-d", "link", "show"] if net.tunnel_default => {
+                    r#"[{"ifname":"wg0","linkinfo":{"info_kind":"wireguard"}}]"#.into()
+                }
+                ["-j", "-4", "route", "show", "table", "all"] if net.tunnel_default => {
+                    r#"[{"dst":"default","dev":"wg0","table":"51820"}]"#.into()
+                }
+                ["-j", "-4", "route", "show", "default"] => {
+                    let hops = net
+                        .hops
+                        .iter()
+                        .map(|(d, w)| json!({"dev":d,"gateway":"192.0.2.1","weight":w}))
+                        .collect::<Vec<_>>();
+                    if net.stale_reads > 0 {
+                        net.stale_reads -= 1;
+                        return Ok("[]".into());
+                    }
+                    json!([{"metric":net.metric,"nexthops":hops}]).to_string()
+                }
+                _ => "[]".into(),
+            });
+        }
+        Ok(match &args[2..] {
+            ["-t", "-f", _, "device", "status"] => format!(
+                "wlan987:wifi:connected:Wi-Fi\neth987:ethernet:{}:LAN",
+                if net.unplugged {
+                    "unavailable"
+                } else {
+                    "connected"
+                }
+            ),
+            ["-g", "GENERAL.CON-UUID", "device", "show", dev] => (*dev).into(),
+            ["-g", "IP4.GATEWAY", ..] if net.other_gateway => "192.0.2.254".into(),
+            ["-g", "IP4.GATEWAY", ..] => "192.0.2.1".into(),
+            ["-g", "GENERAL.IP4-CONNECTIVITY", ..] => "4 (full)".into(),
+            ["-g", "ipv4.route-table", ..] => "254".into(),
+            ["-g", "ipv4.never-default", ..] => "no".into(),
+            ["-g", "ipv4.routing-rules", ..] => String::new(),
+            ["device", "modify", dev, "+ipv4.routes", route] => {
+                net.log.push(format!("modify {dev}"));
+                let weight = route.rsplit_once('=').unwrap().1.parse().unwrap();
+                net.hops.push((dev.to_string(), weight));
+                String::new()
+            }
+            ["device", "reapply", dev] => {
+                net.log.push(format!("reapply {dev}"));
+                net.hops.retain(|(d, _)| d != dev);
+                if net.unplugged && *dev == "eth987" {
+                    return Err("not connected".into());
+                }
+                String::new()
+            }
+            other => panic!("Unexpected {other:?}"),
+        })
+    });
+    (service, state)
+}
+#[test]
+fn refused_authorization_leaves_every_device_untouched() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    net.lock().unwrap().deny_pkexec = true;
+    assert!(service.apply_balance(1, 1).is_err());
+    assert_eq!(
+        net.lock().unwrap().log,
+        ["pkexec /usr/local/libexec/route-switcher-netns --multipath on"]
+    );
+    assert!(!service.paths.state.join("preference.json").exists());
+}
+#[test]
+fn shares_are_saved_replaced_and_stop_survives_an_unplugged_link() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    service.apply_balance(3, 2).unwrap();
+    service.apply_balance(5, 1).unwrap();
+    assert_eq!(
+        net.lock().unwrap().hops,
+        [("wlan987".to_string(), 5), ("eth987".to_string(), 1)]
+    );
+    let file = service.paths.state.join("preference.json");
+    let saved = read_json(&file, Value::Null).unwrap();
+    assert_eq!(saved["balance_links"][0]["weight"], 5);
+    let rows = service.devices().unwrap();
+    assert!(service.saved_balance_active(&rows).unwrap());
+    net.lock().unwrap().unplugged = true;
+    service.stop_balance().unwrap();
+    assert!(net.lock().unwrap().hops.is_empty());
+    assert_eq!(service.saved_mode().unwrap(), "system");
+}
+#[test]
+fn failover_tick_reapplies_and_restores_only_the_failed_link() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    service.apply_balance(3, 2).unwrap();
+    let mut state = backend::Failover::default();
+    let mut tick = |count: usize| {
+        net.lock().unwrap().log.clear();
+        for _ in 0..count {
+            service.failover_tick(&mut state).unwrap();
+        }
+        net.lock().unwrap().log.clone()
+    };
+    net.lock().unwrap().silent = vec!["eth987".into()];
+    assert!(tick(2).is_empty());
+    assert_eq!(tick(3), ["reapply eth987"]);
+    assert_eq!(service.saved_mode().unwrap(), "balance");
+    net.lock().unwrap().silent.clear();
+    net.lock().unwrap().other_gateway = true;
+    assert!(tick(4).is_empty());
+    net.lock().unwrap().other_gateway = false;
+    assert_eq!(tick(3), ["modify eth987"]);
+    assert_eq!(
+        net.lock().unwrap().hops,
+        [("wlan987".to_string(), 3), ("eth987".to_string(), 2)]
+    );
+}
+#[test]
+fn failover_tick_stops_for_a_vpn_even_with_a_link_unplugged() {
+    for unplugged in [false, true] {
+        let dir = tempdir().unwrap();
+        let (service, net) = multipath(dir.path());
+        service.apply_balance(1, 1).unwrap();
+        net.lock().unwrap().unplugged = unplugged;
+        net.lock().unwrap().tunnel_default = true;
+        let message = service
+            .failover_tick(&mut backend::Failover::default())
+            .unwrap();
+        assert!(message.unwrap().contains("VPN"));
+        assert!(net.lock().unwrap().hops.is_empty());
+        assert_eq!(service.saved_mode().unwrap(), "system");
+    }
+}
+#[test]
+fn combining_waits_for_networkmanager_to_merge_the_route() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    // Two reads precede the modifies; the next three are polls that see no merged route.
+    net.lock().unwrap().stale_reads = 5;
+    service.apply_balance(1, 1).unwrap();
+    assert_eq!(net.lock().unwrap().stale_reads, 0);
+    assert_eq!(service.saved_mode().unwrap(), "balance");
+}
+#[test]
+fn failover_tick_stops_once_the_hash_policy_is_reset() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    service.apply_balance(1, 1).unwrap();
+    net.lock().unwrap().policy_reset = true;
+    let message = service
+        .failover_tick(&mut backend::Failover::default())
+        .unwrap();
+    assert!(message.unwrap().contains("Combine the links again"));
+    assert!(net.lock().unwrap().hops.is_empty());
+    assert_eq!(service.saved_mode().unwrap(), "system");
+}
+#[test]
+fn legacy_metric_routes_are_still_recognised_when_stopping() {
+    let dir = tempdir().unwrap();
+    let (service, net) = multipath(dir.path());
+    service.apply_balance(1, 1).unwrap();
+    net.lock().unwrap().metric = 50;
+    let rows = service.devices().unwrap();
+    assert!(service.saved_balance_active(&rows).unwrap());
+    // A route left behind by an earlier build must be reported, not ignored.
+    net.lock().unwrap().unplugged = true;
+    let runner = service.runner.clone();
+    let mut stuck = Service::with_home(dir.path().to_owned());
+    stuck.runner = Arc::new(move |cmd, args| {
+        if args.ends_with(&["reapply", "eth987"]) {
+            Err("not connected".into())
+        } else {
+            runner(cmd, args)
+        }
+    });
+    assert!(stuck.stop_balance().unwrap_err().contains("eth987"));
+}
+#[test]
+fn failover_drops_after_three_failures_and_restores_after_three_successes() {
+    use backend::Step::{Drop, Keep, Restore};
+    let mut state = backend::Failover::default();
+    let both = [true, true];
+    for _ in 0..2 {
+        assert_eq!(
+            backend::failover_steps(&mut state, both, [true, false], both),
+            [Keep, Keep]
+        );
+    }
+    assert_eq!(
+        backend::failover_steps(&mut state, both, [true, false], both),
+        [Keep, Drop]
+    );
+    let routed = [true, false];
+    for _ in 0..2 {
+        assert_eq!(
+            backend::failover_steps(&mut state, both, both, routed),
+            [Keep, Keep]
+        );
+    }
+    assert_eq!(
+        backend::failover_steps(&mut state, both, both, routed),
+        [Keep, Restore]
+    );
+    // A disconnect drops at once, but never when neither link works.
+    assert_eq!(
+        backend::failover_steps(&mut state, [true, false], [true, false], both),
+        [Keep, Drop]
+    );
+    for _ in 0..4 {
+        assert_eq!(
+            backend::failover_steps(&mut state, both, [false, false], both),
+            [Keep, Keep]
+        );
+    }
 }
 
 #[test]
@@ -495,6 +767,8 @@ fn failed_runtime_balance_reapplies_the_two_devices_without_saving_a_preference(
                 ],
             ) => "wlan987:wifi:connected:Wi-Fi\neth987:ethernet:connected:Wired",
             ("ip", ["-j", "-d", "link", "show"]) => "[]",
+            ("ip", ["-j", "-4", "route", "show", "table", "all"]) => "[]",
+            ("/usr/bin/pkexec", _) => "",
             (
                 "nmcli",
                 [
@@ -556,11 +830,11 @@ fn failed_runtime_balance_reapplies_the_two_devices_without_saving_a_preference(
                     "modify",
                     _,
                     "+ipv4.routes",
-                    "0.0.0.0/0 192.0.2.1 50 weight=1",
+                    "0.0.0.0/0 192.0.2.1 99 weight=1",
                 ],
             ) => "",
             ("ip", ["-j", "-4", "route", "show", "default"]) => {
-                r#"[{"metric":50,"nexthops":[{"dev":"other"},{"dev":"unrelated"}]}]"#
+                r#"[{"metric":99,"nexthops":[{"dev":"other"},{"dev":"unrelated"}]}]"#
             }
             ("nmcli", ["--wait", "20", "device", "reapply", dev]) => {
                 events.lock().unwrap().push(dev.to_string());
@@ -575,7 +849,7 @@ fn failed_runtime_balance_reapplies_the_two_devices_without_saving_a_preference(
     assert!(!service.paths.state.join("preference.json").exists());
     let service = with_overrides(service, |_, args| {
         match args{
-        ["-j","-4","route","show","default"]=>Some(Ok(r#"[{"metric":50,"nexthops":[{"dev":"wlan987","gateway":"192.0.2.1","weight":1},{"dev":"eth987","gateway":"192.0.2.1","weight":1}]}]"#.into())),
+        ["-j","-4","route","show","default"]=>Some(Ok(r#"[{"metric":99,"nexthops":[{"dev":"wlan987","gateway":"192.0.2.1","weight":1},{"dev":"eth987","gateway":"192.0.2.1","weight":1}]}]"#.into())),
         _=>None}
     });
     service.apply("balance").unwrap();
@@ -583,8 +857,8 @@ fn failed_runtime_balance_reapplies_the_two_devices_without_saving_a_preference(
     assert_eq!(
         saved["balance_links"],
         json!([
-            {"device":"wlan987","uuid":"wlan987","gateway":"192.0.2.1"},
-            {"device":"eth987","uuid":"eth987","gateway":"192.0.2.1"}
+            {"device":"wlan987","uuid":"wlan987","gateway":"192.0.2.1","weight":1},
+            {"device":"eth987","uuid":"eth987","gateway":"192.0.2.1","weight":1}
         ])
     );
     let active = service.devices().unwrap();
@@ -758,7 +1032,7 @@ fn stale_and_legacy_balance_preferences_do_not_adopt_unrelated_ecmp() {
     let dir = tempdir().unwrap();
     let service = with_overrides(fixture(dir.path(), false), |_, args| match args {
         ["-j", "-4", "route", "show", "default"] => Some(Ok(
-            r#"[{"metric":50,"nexthops":[{"dev":"other"},{"dev":"unrelated"}]}]"#.into(),
+            r#"[{"metric":99,"nexthops":[{"dev":"other"},{"dev":"unrelated"}]}]"#.into(),
         )),
         _ => None,
     });
@@ -778,6 +1052,7 @@ fn connected_lan_with_gateway_but_no_internet_cannot_balance() {
     service.runner = Arc::new(|program, args| {
         let result = match (program, args) {
             ("ip", ["-j", "-d", "link", "show"]) => "[]",
+            ("ip", ["-j", "-4", "route", "show", "table", "all"]) => "[]",
             ("nmcli", ["--wait", "20", "-t", "-f", _, "device", "status"]) => {
                 "wlan987:wifi:connected:Wi-Fi\neth987:ethernet:connected:LAN"
             }
@@ -1026,17 +1301,20 @@ fn reapply_failure_is_an_error_and_restores_verified_previous_runtime_balance() 
         let steps = count.clone();
         let metrics = Arc::new(Mutex::new(["200".to_string(), "200".to_string()]));
         let stored = metrics.clone();
-        let pref = json!({"mode":"balance","balance_links":[{"device":"wlan987","uuid":"w","gateway":"192.168.1.1"},{"device":"eth987","uuid":"e","gateway":"192.168.10.1"}]});
+        let pref = json!({"mode":"balance","balance_links":[{"device":"wlan987","uuid":"w","gateway":"192.168.1.1","weight":1},{"device":"eth987","uuid":"e","gateway":"192.168.10.1","weight":4}]});
         if previous_balance {
             write_json(&service.paths.state.join("preference.json"), &pref).unwrap();
         }
         service.runner = Arc::new(move |cmd, args| {
             if cmd == "ip" {
                 match args {
-                    ["-j", "-d", "link", "show"] => return Ok("[]".into()),
+                    ["-j", "-d", "link", "show"]
+                    | ["-j", "-4", "route", "show", "table", "all"] => {
+                        return Ok("[]".into());
+                    }
                     ["-j", "-4", "route", "show", "default"] => {
-                        let next=runtime.lock().unwrap().iter().map(|dev|json!({"dev":dev,"gateway":if dev=="eth987"{"192.168.10.1"}else{"192.168.1.1"},"weight":1})).collect::<Vec<_>>();
-                        return Ok(json!([{"metric":50,"nexthops":next}]).to_string());
+                        let next=runtime.lock().unwrap().iter().map(|dev|json!({"dev":dev,"gateway":if dev=="eth987"{"192.168.10.1"}else{"192.168.1.1"},"weight":if dev=="eth987"{4}else{1}})).collect::<Vec<_>>();
+                        return Ok(json!([{"metric":99,"nexthops":next}]).to_string());
                     }
                     _ => panic!("Unexpected {args:?}"),
                 }
@@ -1099,7 +1377,9 @@ fn reapply_failure_is_an_error_and_restores_verified_previous_runtime_balance() 
                 ["-g", "ipv4.route-table", "connection", "show", "uuid", _] => "254",
                 ["-g", "ipv4.never-default", "connection", "show", "uuid", _] => "no",
                 ["-g", "ipv4.routing-rules", "connection", "show", "uuid", _] => "",
-                ["device", "modify", dev, "+ipv4.routes", _] => {
+                ["device", "modify", dev, "+ipv4.routes", route] => {
+                    let share = if *dev == "eth987" { 4 } else { 1 };
+                    assert!(route.ends_with(&format!("weight={share}")), "{route}");
                     runtime.lock().unwrap().push(dev.to_string());
                     ""
                 }

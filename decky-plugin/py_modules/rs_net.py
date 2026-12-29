@@ -24,6 +24,27 @@ def is_tunnel(name):
     return name.lower().startswith(TUNNEL_PREFIXES)
 
 
+def internet_tunnel():
+    """True if any routing table sends internet traffic into a tunnel.
+    Raises RuntimeError when the routes cannot be read."""
+    rc, txt = run(["ip", "-4", "route", "show", "table", "all"])
+    if rc != 0:
+        raise RuntimeError("Could not read routes: %s" % txt.strip())
+    marked = {d["name"] for d in status()["devices"] if d.get("tunnel")}
+    default = False
+    for line in txt.splitlines():
+        t = line.split()
+        if not t:
+            continue
+        if t[0] != "nexthop":  # continuation lines belong to the route above
+            default = t[0] in ("default", "0.0.0.0/1", "128.0.0.0/1")
+        if default and "dev" in t[:-1]:
+            dev = t[t.index("dev") + 1]
+            if is_tunnel(dev) or dev in marked:
+                return True
+    return False
+
+
 def parse_default_routes(text):
     """Parse `ip -4 route show default` -> [{dev, via, metric}] sorted by metric."""
     routes = []

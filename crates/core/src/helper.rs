@@ -124,6 +124,26 @@ mod tests {
     }
 
     #[test]
+    fn forward_exceptions_are_scoped_to_the_session() {
+        let app = "10.203.0.2".parse().unwrap();
+        let one = std::collections::BTreeSet::from(["wlan0"]);
+        assert_eq!(forward_exceptions("rs12", "rs_12", app, &one).len(), 2);
+        let two = std::collections::BTreeSet::from(["wlan0", "wg0"]);
+        let specs = forward_exceptions("rs12", "rs_12", app, &two);
+        assert_eq!(specs.len(), 4);
+        for spec in &specs {
+            let line = spec.join(" ");
+            assert!(spec.iter().any(|a| a == "rs12"), "{line}");
+            assert!(spec.iter().any(|a| a == "10.203.0.2/32"), "{line}");
+            assert!(line.contains("--comment route-switcher:rs_12"), "{line}");
+            assert!(line.ends_with("-j ACCEPT"), "{line}");
+        }
+        for pair in specs.chunks(2) {
+            assert!(pair[1].join(" ").contains("--ctstate RELATED,ESTABLISHED"));
+        }
+    }
+
+    #[test]
     fn firewall_scopes_lan_and_nat_and_ends_with_closed_forwarding() {
         let lan = vec!["192.168.3.0/24".parse().unwrap()];
         let script = firewall(
@@ -874,6 +894,7 @@ enum Tool {
     Wg,
     Runuser,
     Sysctl,
+    Iptables,
 }
 impl Tool {
     fn path(self) -> PathBuf {
@@ -884,6 +905,7 @@ impl Tool {
             Self::Wg => "wg",
             Self::Runuser => "runuser",
             Self::Sysctl => "sysctl",
+            Self::Iptables => "iptables",
         };
         let bin = Path::new("/usr/bin").join(name);
         if bin.is_file() {
@@ -1387,6 +1409,45 @@ fn firewall(
     writeln!(script, "add rule inet {table} forward oif {host} drop").unwrap();
     script
 }
+fn forward_exceptions(
+    host: &str,
+    tag: &str,
+    app: Ipv4Addr,
+    outputs: &std::collections::BTreeSet<&str>,
+) -> Vec<Vec<String>> {
+    let app = format!("{app}/32");
+    let comment = format!("route-switcher:{tag}");
+    let spec = |args: &[&str]| {
+        args.iter()
+            .copied()
+            .chain(["-m", "comment", "--comment", &comment, "-j", "ACCEPT"])
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let mut specs = Vec::new();
+    for out in outputs {
+        specs.push(spec(&["-i", host, "-o", out, "-s", &app]));
+        specs.push(spec(&[
+            "-i",
+            out,
+            "-o",
+            host,
+            "-d",
+            &app,
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "RELATED,ESTABLISHED",
+        ]));
+    }
+    specs
+}
+fn iptables_forward(action: &[&str], spec: &[String]) -> Outcome<String> {
+    let mut args = vec!["-w", "2"];
+    args.extend_from_slice(action);
+    args.extend(spec.iter().map(String::as_str));
+    run(Tool::Iptables, &args)
+}
 fn table_handle(doc: &Value, name: &str) -> Outcome<u64> {
     let entries = doc["nftables"].as_array().ok_or("Malformed nft listing")?;
     entries
@@ -1676,6 +1737,7 @@ struct Session {
     created_veth: bool,
     firewall: bool,
     firewall_listing: Option<Value>,
+    forward: Vec<Vec<String>>,
     rule: bool,
     routes: Vec<Route>,
     config: Option<CreatedObject>,
@@ -1715,6 +1777,7 @@ impl Session {
             created_veth: false,
             firewall: false,
             firewall_listing: None,
+            forward: Vec::new(),
             rule: false,
             routes: Vec::new(),
             config: None,
@@ -1857,6 +1920,15 @@ impl Session {
         owned_table(&listing, &self.nft, &self.owner)?
             .ok_or("Created firewall identity mismatch")?;
         self.firewall_listing = Some(listing);
+        if Tool::Iptables.path().is_file() {
+            let outputs =
+                std::collections::BTreeSet::from([req.device.as_str(), net.egress.as_str()]);
+            for spec in forward_exceptions(&self.host, &self.nft, app, &outputs) {
+                // Recorded first: cleanup checks with -C before deleting.
+                self.forward.push(spec.clone());
+                iptables_forward(&["-I", "FORWARD", "1"], &spec)?;
+            }
+        }
         self.rule("add")?;
         self.rule = true;
         req.check()?;
@@ -1873,6 +1945,11 @@ impl Session {
             || !verified(&n.egress, None, Some((&self.host, app)))?
         {
             return Err("IPv4 routing changed or namespace egress is unverified".into());
+        }
+        for spec in &self.forward {
+            iptables_forward(&["-C", "FORWARD"], spec).map_err(|_| {
+                "Firewall forwarding exception was removed; relaunch the app".to_string()
+            })?;
         }
         Ok(())
     }
@@ -2172,6 +2249,13 @@ impl Session {
     }
     fn cleanup(&mut self) -> Outcome<()> {
         let mut errors = Vec::new();
+        for spec in &self.forward {
+            if iptables_forward(&["-C", "FORWARD"], spec).is_ok()
+                && let Err(e) = iptables_forward(&["-D", "FORWARD"], spec)
+            {
+                errors.push(e);
+            }
+        }
         let isolated = !self.created_veth
             || self.isolate_created_veth(
                 recover_owned(self.veth, || self.inspect_veth()),
@@ -2382,6 +2466,21 @@ fn split_entry(args: &[String]) -> Outcome<()> {
     }
 }
 
+/// Lets the kernel spread flows by ports too, so parallel connections use both links.
+fn multipath_entry(args: &[String]) -> Outcome<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("Launch through pkexec as your desktop user".into());
+    }
+    if args != ["--multipath", "on"] {
+        return Err("Invalid multipath command".into());
+    }
+    run(
+        Tool::Sysctl,
+        &["-q", "-w", "net.ipv4.fib_multipath_hash_policy=1"],
+    )
+    .map(drop)
+}
+
 pub fn entry(args: impl IntoIterator<Item = OsString>) -> Outcome<()> {
     let args = args
         .into_iter()
@@ -2396,6 +2495,9 @@ pub fn entry(args: impl IntoIterator<Item = OsString>) -> Outcome<()> {
     }
     if args.first().is_some_and(|s| s == "--split") {
         return split_entry(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "--multipath") {
+        return multipath_entry(&args);
     }
     let req = Request::parse(&args, now()?)?;
     if unsafe { libc::geteuid() } != 0 {

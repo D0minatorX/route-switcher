@@ -1,4 +1,4 @@
-use crate::ui::{Ui, button, demo_helper, icon_button, label, margin, row_for, rows, text};
+use crate::ui::{Ui, button, demo_helper, icon_button, label, margin, rows, text};
 use adw::prelude::*;
 use gtk::{Orientation::Vertical, gio, glib};
 use serde_json::{Value, json};
@@ -574,10 +574,9 @@ impl Ui {
                 "The bundled plugin files were not found next to this app. Reinstall Route Switcher from the full release bundle.",
                 None,
             ),
-            (_, _) if st.installed && st.update() != decky::UpdateState::UpToDate => (
-                update_text.as_str(),
-                Some("Update plugin"),
-            ),
+            (_, _) if st.installed && st.update() != decky::UpdateState::UpToDate => {
+                (update_text.as_str(), Some("Update plugin"))
+            }
             (_, _) if st.installed => (
                 "The Route Switcher plugin is installed in Decky Loader. Reinstall to update it, or remove it. Administrator authorization is required and Decky Loader restarts.",
                 Some("Reinstall"),
@@ -776,6 +775,12 @@ impl Ui {
         toolbar.set_content(Some(&b));
         u.guard(&b);
         b.append(&label("Choose a connection for each app", "title-2"));
+        if u.data.borrow()["mix"] == true {
+            b.append(&label(
+                "Launching is off while Wi-Fi and Ethernet are combined. Stop combining first.",
+                "warning",
+            ));
+        }
         b.append(&label("Save a connection and launch the app here. Close existing instances first. Apps started elsewhere keep their existing route.","dim-label"));
         b.append(&label("Routed launches require administrator authorization. With a full-tunnel VPN, internet stays inside the VPN and the selected adapter handles local IPv4 traffic. Apps stop if the VPN changes. Your VPN must allow forwarded LAN traffic. LAN discovery, hosting, Flatpak and apps that hand off to another process may require a normal launch.","dim-label"));
         if helper["current"] != true {
@@ -916,7 +921,11 @@ impl Ui {
         launch.add_css_class("app-route-launch");
         launch.set_valign(gtk::Align::Center);
         let weak = dialog.downgrade();
-        self.click(&launch, move |u| {
+        // An insensitive button must stay unguarded, or finishing a task would enable it.
+        let combined = self.data.borrow()["mix"] == true;
+        launch.set_sensitive(!combined);
+        let launch_guard = (!combined).then_some(&launch);
+        connect_launch(self, launch_guard, move |u| {
             if let Some(d) = weak.upgrade() {
                 let mode = ROUTES[route.selected() as usize];
                 let app = app.clone();
@@ -942,63 +951,70 @@ impl Ui {
         row.add_suffix(&launch);
         list.append(&row);
     }
-    pub fn bond(self: &Rc<Self>) {
+    pub fn combine(self: &Rc<Self>) {
         let data = self.data.borrow();
-        let installed = data["bonding_available"] == true;
-        let tunnel = rows(&data, "tunnels").next().is_some() || data["effective"]["vpn"] == true;
-        let ready = ["wifi", "ethernet"]
-            .iter()
-            .all(|k| row_for(&data, k)["state"] == "connected");
-        let body = format!(
-            "Combining both links for a single transfer needs a bonding provider or compatible server. Install and sign in to Speedify, then configure both adapters in Speed mode. A subscription may be required.\n\nSpeedify is a VPN. To keep another VPN on top, run bonding on a separate router or device.\n\n{}",
-            if installed {
-                "Speedify CLI detected."
-            } else {
-                "Speedify is not installed."
-            }
+        let active = data["mix"] == true;
+        let dropped: Vec<_> = rows(&data, "dropped").filter_map(Value::as_str).collect();
+        let mut body = String::from(
+            "New connections are shared between both links, so multi-connection downloads and several apps add up. A single download stream or game connection uses only one link. Some sites may ask you to sign in again because you appear from two addresses. Tethered phones may use mobile data. Stop combining before launching an app on a chosen connection.",
         );
+        if active && !dropped.is_empty() {
+            body.push_str(&format!(
+                "\n\nCurrently skipped: {}. It is added back when it responds again.",
+                dropped.join(", ")
+            ));
+        }
         let d = adw::AlertDialog::builder()
-            .heading("Combine speed with a bonding VPN")
+            .heading("Combine Wi-Fi and Ethernet")
             .body(body)
             .build();
+        let shares = ["Wi-Fi share", "Ethernet share"].map(|title| {
+            let row = adw::SpinRow::with_range(1., 10., 1.);
+            row.set_title(title);
+            row
+        });
         d.add_response("close", "Close");
-        d.add_response("guide", "Setup guide");
-        if tunnel {
-            d.add_response("vpn-guide", "Using your existing VPN");
-        }
-        if installed && !tunnel && ready {
-            d.add_response("connect", "Connect bonding VPN");
-            d.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+        if active {
+            d.add_response("stop", "Stop combining");
+        } else {
+            let list = gtk::ListBox::new();
+            list.set_selection_mode(gtk::SelectionMode::None);
+            list.add_css_class("boxed-list");
+            for row in &shares {
+                list.append(row);
+            }
+            d.set_extra_child(Some(&list));
+            d.add_response("combine", "Combine");
+            d.set_response_appearance("combine", adw::ResponseAppearance::Suggested);
         }
         d.set_close_response("close");
         let weak = Rc::downgrade(self);
-        d.connect_response(None, move |_, r| {
+        d.connect_response(None, move |_, response| {
             let Some(u) = weak.upgrade() else { return };
-            let url = match r {
-                "guide" => "https://support.speedify.com/article/562-install-speedify-linux",
-                "vpn-guide" => "https://support.speedify.com/article/366-multiple-vpns",
-                "connect" => {
-                    u.change("Connecting bonding VPN…", |s| s.apply("bond"), Ui::refresh);
-                    return;
+            match response {
+                "stop" => u.change("Stopping…", |s| s.stop_balance(), Ui::refresh),
+                "combine" if !u.preview() => {
+                    let [wifi, ethernet] = [0, 1].map(|i| shares[i].value() as u8);
+                    if u.helper.borrow()["current"] != true {
+                        u.notice("Install or update the system helper, then combine again");
+                        u.setup();
+                        return;
+                    }
+                    u.change(
+                        "Waiting for administrator authorization…",
+                        move |s| s.apply_balance(wifi, ethernet),
+                        Ui::refresh,
+                    );
                 }
-                _ => return,
-            };
-            if !u.preview() {
-                let weak = Rc::downgrade(&u);
-                gtk::UriLauncher::new(url).launch(
-                    Some(&u.win),
-                    None::<&gio::Cancellable>,
-                    move |result| {
-                        if let Err(e) = result
-                            && let Some(u) = weak.upgrade()
-                        {
-                            u.error(e.message())
-                        }
-                    },
-                );
+                _ => {}
             }
         });
         d.present(Some(&self.win));
+    }
+}
+fn connect_launch(ui: &Rc<Ui>, button: Option<&gtk::Button>, run: impl Fn(&Rc<Ui>) + 'static) {
+    if let Some(button) = button {
+        ui.click(button, run);
     }
 }
 fn assignment_count(v: &Value) -> String {

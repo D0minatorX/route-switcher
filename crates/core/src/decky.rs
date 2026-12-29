@@ -94,7 +94,10 @@ pub enum UpdateState {
     NotInstalled,
     UpToDate,
     /// Installed and bundled versions differ.
-    Version { installed: String, bundled: String },
+    Version {
+        installed: String,
+        bundled: String,
+    },
     /// Same version but files differ.
     Files,
 }
@@ -272,7 +275,11 @@ mod tests {
 
     fn write_plugin(dir: &Path, ver: &str, js: &str) {
         plugin(dir);
-        fs::write(dir.join("package.json"), format!(r#"{{"version":"{ver}"}}"#)).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            format!(r#"{{"version":"{ver}"}}"#),
+        )
+        .unwrap();
         fs::write(dir.join("dist/index.js"), js).unwrap();
     }
 

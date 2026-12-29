@@ -1,7 +1,7 @@
 {
   "name": "Route Switcher",
   "author": "D0minatorX",
-  "flags": ["_root"],
+  "flags": ["root"],
   "api_version": 1,
   "publish": {
     "tags": ["network", "vpn", "routing"],

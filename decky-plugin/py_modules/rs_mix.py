@@ -1,15 +1,18 @@
-"""Mix several connections (multipath default route) using table/priority 5254, proto 254."""
+"""Mix several connections (multipath default route) using table 5254, priorities 5280/5281, proto 254."""
 import re
 
 import rs_net
 from rs_net import run, status
 
 TABLE = "5254"
-PRIO = "5254"
-MIX_PRIO = "5255"
+# After Tailscale's rules (up to 5270).
+PRIO = "5280"
+MIX_PRIO = "5281"
+OLD_PRIOS = ("5255", "5254")  # used up to 0.0.2
 PROTO = "254"
 PROBE = "1.1.1.1"
 _OK = ("No such", "Cannot find", "No route", "does not exist")
+_SYSCTL_KEY = re.compile(r"net/ipv4/(conf/(?!\.\.?/)[A-Za-z0-9_.:@-]+/rp_filter|fib_multipath_hash_policy)")
 
 
 def uplinks():
@@ -63,8 +66,7 @@ def check(store):
     rec = store.get_mix_applied()
     if rec.get("kind") != "balance":
         return "ok"
-    st = status()
-    if st["vpn"]["active"]:
+    if rs_net.internet_tunnel():
         return "clear"
     sel = _selected(rec.get("mix") or {}, uplinks())
     if len(sel) < 2:
@@ -85,10 +87,12 @@ def watch_step(store):
 
 
 def apply(mix, store):
+    # Read before clearing: if this fails, the applied record stays for a retry.
+    tunnelled = rs_net.internet_tunnel()
     errs = clear(store)
     if errs:
         raise RuntimeError("Could not clear previous rules: " + "; ".join(errs))
-    if rs_net.status()["vpn"]["active"]:
+    if tunnelled:
         raise RuntimeError("Disconnect the VPN first; mixing would bypass it.")
     sel = _selected(mix, uplinks())
     if len(sel) < 2:
@@ -123,13 +127,14 @@ def clear(store):
             errors.append(txt.strip())
         return rc
 
-    for prio in (MIX_PRIO, PRIO):
+    for prio in (MIX_PRIO, PRIO) + OLD_PRIOS:
         for _ in range(5):
             if go(["ip", "-4", "rule", "del", "priority", prio]) != 0:
                 break
     go(["ip", "-4", "route", "flush", "table", TABLE])
     for k, v in (rec.get("sysctl_prev") or {}).items():
-        if v is not None:
+        # The record is user-writable and we are root: only restore our own keys.
+        if v is not None and _SYSCTL_KEY.fullmatch(k) and re.fullmatch("[0-3]", str(v)):
             go(["sysctl", "-w", "%s=%s" % (k, v)])
     for uuid, before in (rec.get("gaming_prev") or {}).items():
         try:

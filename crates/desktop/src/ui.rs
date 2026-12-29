@@ -4,7 +4,7 @@ use gtk::{
     Orientation::{Horizontal, Vertical},
     gdk, gio, glib,
 };
-use route_switcher_core::{Service, demo_snapshot};
+use route_switcher_core::{Failover, Service, demo_snapshot};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -212,6 +212,7 @@ pub struct Ui {
     pub flow: Rc<Flow>,
     pub busy: Cell<bool>,
     pub(super) observing: Cell<bool>,
+    failover: Cell<Option<Failover>>,
     revision: Cell<u64>,
     pub demo: bool,
     pub service: Service,
@@ -434,12 +435,12 @@ impl Ui {
         right.append(&gtk::Separator::new(Horizontal));
         right.append(&label("Combine connections", "heading"));
         right.append(&label(
-            "Route individual apps through an adapter or use a bonding service to combine speeds.",
+            "Use Wi-Fi and Ethernet together. No extra software or subscription.",
             "dim-label",
         ));
-        let bond = button("Combine both for speed…");
+        let combine = button("Combine both for speed…");
         let apps = button("Choose connection by app…");
-        right.append(&bond);
+        right.append(&combine);
         right.append(&apps);
         let info = gtk::Revealer::new();
         info.set_transition_type(gtk::RevealerTransitionType::SlideDown);
@@ -494,6 +495,7 @@ impl Ui {
             demo: opts.demo,
             busy: Cell::new(false),
             observing: Cell::new(false),
+            failover: Cell::new(Some(Failover::default())),
             revision: Cell::new(0),
             data: RefCell::default(),
             diagnostic_history: RefCell::default(),
@@ -529,7 +531,7 @@ impl Ui {
             (&split, Ui::split),
             (&decky, Ui::decky),
             (&apps, Ui::apps),
-            (&bond, Ui::bond),
+            (&combine, Ui::combine),
             (&copy, Ui::copy_report),
             (&about, Ui::about),
         ] {
@@ -576,7 +578,43 @@ impl Ui {
             }
             glib::ControlFlow::Continue
         });
+        if !ui.demo {
+            let weak = Rc::downgrade(&ui);
+            glib::timeout_add_seconds_local(5, move || {
+                let Some(u) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                u.failover_tick();
+                glib::ControlFlow::Continue
+            });
+        }
         ui
+    }
+    // The state is absent while a tick runs, so slow pings never overlap.
+    fn failover_tick(self: &Rc<Self>) {
+        if self.busy.get() {
+            return;
+        }
+        let Some(mut state) = self.failover.take() else {
+            return;
+        };
+        let service = self.service.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let outcome = service.failover_tick(&mut state);
+                (state, outcome)
+            })
+            .await;
+            let Some(u) = weak.upgrade() else { return };
+            let (state, outcome) = result.unwrap_or_else(|_| (Failover::default(), Ok(None)));
+            u.failover.set(Some(state));
+            // Errors here are transient and retried on the next tick.
+            if let Ok(Some(message)) = outcome {
+                u.notice(&message);
+                u.refresh_background();
+            }
+        });
     }
     pub fn click(self: &Rc<Self>, b: &gtk::Button, cb: impl Fn(&Rc<Self>) + 'static) {
         let weak = Rc::downgrade(self);
@@ -815,16 +853,26 @@ impl Ui {
         toggle_class(&self.status, "online", online);
         self.summary
             .set_text(e["text"].as_str().unwrap_or("Internet route unverified"));
-        self.default_chip.set_visible(d["mode"] == "system");
+        self.default_chip
+            .set_visible(d["mode"] == "system" && d["mix"] != true);
         for (idx, key) in ["wifi", "ethernet"].into_iter().enumerate() {
             self.adapters[idx].update(&d, key);
         }
-        self.preference.set_text(match text(&d, "mode") {
-            "wifi" => "Wi-Fi is preferred. Ethernet stays connected for local devices.",
-            "ethernet" => "Ethernet is preferred. Wi-Fi stays connected for local devices.",
-            "balance" => "IPv4 load balancing is active for this session.",
-            "system" => "Using your system’s saved connection priorities.",
-            _ => "Connection preference unverified.",
+        let skipped = rows(&d, "dropped")
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let partial = d["mix"] == true && d["mode"] != "balance";
+        self.preference.set_text(&match text(&d, "mode") {
+            _ if partial && !skipped.is_empty() => {
+                format!("Combining is on, but {skipped} is skipped until it responds.")
+            }
+            _ if partial => "Combining is on, but the combined route is not active.".into(),
+            "wifi" => "Wi-Fi is preferred. Ethernet stays connected for local devices.".into(),
+            "ethernet" => "Ethernet is preferred. Wi-Fi stays connected for local devices.".into(),
+            "balance" => "Wi-Fi and Ethernet are combined for new connections.".into(),
+            "system" => "Using your system’s saved connection priorities.".into(),
+            _ => "Connection preference unverified.".into(),
         });
         let (title, description, icon) = if e["vpn"] == true {
             (
@@ -834,6 +882,22 @@ impl Ui {
                     text(e, "device")
                 ),
                 "network-vpn-symbolic",
+            )
+        } else if d["mix"] == true {
+            (
+                if partial {
+                    "Combining: a link is skipped"
+                } else {
+                    "Wi-Fi + Ethernet combined"
+                },
+                if !partial {
+                    "New connections are shared between both links.".into()
+                } else if skipped.is_empty() {
+                    "The combined route is not active.".into()
+                } else {
+                    format!("{skipped} is skipped. Traffic uses the other link.")
+                },
+                "network-transmit-receive-symbolic",
             )
         } else if e["device"].is_string() {
             let other: Vec<_> = rows(&d, "tunnels")

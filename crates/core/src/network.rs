@@ -417,6 +417,15 @@ impl Service {
                 None
             }
         });
+        let mix = self.saved_mode()? == "balance";
+        let dropped = if mix {
+            self.dropped_links().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let combined = mix && self.saved_balance_active(&rows)?;
+        // A combined route has two paths, which the single-egress proof cannot describe.
+        let device = if combined { None } else { device };
         let unverified = device.is_some()
             && (route.len() != 1
                 || !(candidate_tunnel || physical(field(row, "type")))
@@ -434,6 +443,7 @@ impl Service {
             None
         };
         let text = match source.as_deref() {
+            None if combined => "Internet: Wi-Fi + Ethernet combined".into(),
             Some(src) => {
                 let kind = if find(&rows, "device", src).is_some_and(|r| r["type"] == "wifi") {
                     "Wi-Fi"
@@ -459,7 +469,7 @@ impl Service {
             .filter(|r| is_tunnel(r) && field(r, "state").starts_with("connected"))
             .collect::<Vec<_>>();
         let mut mode = self.saved_mode()?;
-        if mode == "balance" && !self.saved_balance_active(&rows)? {
+        if mode == "balance" && !combined {
             mode = "system".into();
         }
         let internet = self
@@ -467,7 +477,7 @@ impl Service {
             .unwrap_or_else(|_| "unknown".into());
         let details = self.nm(&["-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])?;
         Ok(
-            json!({"devices":rows,"tunnels":tunnels,"mode":mode,"bonding_available":backend::speedify().is_some(),"details":details,
+            json!({"devices":rows,"tunnels":tunnels,"mode":mode,"mix":mix,"dropped":dropped,"details":details,
             "effective":{"device":device,"vpn":device.map(|_| vpn),"physical_device":source,"text":text},"internet":internet,"checked_at":checked_at(),"observation_warnings":warnings}),
         )
     }
@@ -485,7 +495,7 @@ impl Service {
 }
 pub fn demo_snapshot() -> Value {
     json!({
-        "mode":"wifi","bonding_available":false,"internet":"full","checked_at":null,"observation_warnings":[],
+        "mode":"wifi","mix":false,"dropped":[],"internet":"full","checked_at":null,"observation_warnings":[],
         "effective":{"device":"proton0","vpn":true,"physical_device":"wlan0","text":"Internet source: Wi-Fi → Proton VPN → Internet"},
         "devices":[{"device":"wlan0","type":"wifi","state":"connected","connection":"Home Wi-Fi","addresses":["192.168.1.2/24"],"connectivity":"full"},
             {"device":"enp3s0","type":"ethernet","state":"connected","connection":"Wired connection","carrier":true,"addresses":["192.168.10.2/24"],"connectivity":"none"},

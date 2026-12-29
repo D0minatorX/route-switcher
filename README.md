@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/platform-Linux-77cf91" alt="Linux">
 </p>
 
-A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.6.**
+A native Linux app for choosing your internet connection while keeping other connections ready for local devices and LAN games. **Version 0.0.7.**
 
 <p align="center"><a href="https://github.com/D0minatorX/route-switcher/releases/latest"><strong>↓ Download for Linux</strong></a> · <a href="docs/guide.md">Full guide</a> · <a href="https://github.com/D0minatorX/route-switcher/issues">Report a bug / suggest a feature</a></p>
 
@@ -26,7 +26,7 @@ A native Linux app for choosing your internet connection while keeping other con
 - **Choose Wi-Fi or Ethernet** for internet access while keeping both connected.
 - **See your route live**, with animated flow, internet status and VPN-aware detection.
 - **Save your setup** with editable profiles and per-app routing assignments.
-- **Explore combined connections**, including multi-flow balancing and supported bonding-provider integration. Speed gains depend on your network and provider.
+- **Combine Wi-Fi and Ethernet** with no extra software: new connections are shared between both links. Speed gains depend on your network and how many connections your apps open.
 - **Make it yours** with system accent colors, light mode and a true black dark mode.
 - **Watch your speed** with an optional native GNOME top bar indicator for download or upload.
 - **Control UFW** incoming traffic from an IPv4 or IPv6 address in Settings (administrator authentication required; UFW must be enabled separately).

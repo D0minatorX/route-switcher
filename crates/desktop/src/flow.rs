@@ -158,14 +158,18 @@ impl Flow {
         for (i, key) in ["wifi", "ethernet"].iter().enumerate() {
             let r = row_for(data, key);
             let p = &self.pills[i];
-            active[i] = source.is_some()
-                && data["devices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|r| r["type"] == *key && r["device"].as_str() == source);
+            let combined = data["mode"] == "balance" && r["state"] == "connected";
+            active[i] = combined
+                || (source.is_some()
+                    && data["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r["type"] == *key && r["device"].as_str() == source));
             let detail = if data.is_null() {
                 "Status unknown".into()
+            } else if combined {
+                "Internet source · combined".into()
             } else if active[i] {
                 format!("Internet source · {}", source.unwrap_or_default())
             } else if r["state"] == "connected" {

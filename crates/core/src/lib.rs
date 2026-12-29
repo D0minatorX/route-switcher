@@ -7,6 +7,7 @@ mod profiles;
 mod split;
 
 pub use apps::desktop_command;
+pub use backend::Failover;
 pub use network::{demo_snapshot, verify_ipv4_egress};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};

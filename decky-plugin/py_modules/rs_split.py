@@ -27,13 +27,22 @@ def _v(cidr):
     return "-6" if ":" in cidr else "-4"
 
 
+def _valid(cidr):
+    try:
+        return validate_cidr(str(cidr)) is not None
+    except ValueError:
+        return False
+
+
 def clear_commands(applied):
     """Commands to undo a recorded apply."""
     cmds = []
     for cidr in applied.get("rule_cidrs", []):
-        cmds.append(["ip", _v(cidr), "rule", "del", "to", cidr, "lookup", TABLE, "priority", PRIO])
+        if _valid(cidr):
+            cmds.append(["ip", _v(cidr), "rule", "del", "to", cidr, "lookup", TABLE, "priority", PRIO])
     for cidr, dev in applied.get("routes", []):
-        cmds.append(["ip", _v(cidr), "route", "del", cidr, "dev", dev, "proto", PROTO])
+        if _valid(cidr):
+            cmds.append(["ip", _v(cidr), "route", "del", cidr, "dev", dev, "proto", PROTO])
     if applied.get("table"):
         cmds.append(["ip", "-4", "route", "flush", "table", TABLE])
     return cmds

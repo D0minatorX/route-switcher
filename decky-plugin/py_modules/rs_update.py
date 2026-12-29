@@ -1,20 +1,27 @@
 """Self-update for the Decky plugin (stdlib only)."""
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import tempfile
 import urllib.request
 import zipfile
 
+from rs_store import write_text
+
 REPO = "D0minatorX/route-switcher"
 API = "https://api.github.com/repos/%s/releases/latest" % REPO
 ALLOWED_PREFIX = "https://github.com/%s/releases/download/" % REPO
 TOP = "Route Switcher"
 HASH_FILE = "installed_zip.sha256"
+# Decky's bundled Python does not find the system CA store by itself.
+CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem",
+              "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem")
 ASSET_RE = re.compile(r"^route-switcher-decky-(\d+\.\d+\.\d+)\.zip$")
 
 
@@ -36,9 +43,20 @@ def installed_version(plugin_dir):
         return "0.0.0"
 
 
+def _ssl_context():
+    for path in CA_BUNDLES:
+        if os.path.isfile(path):
+            return ssl.create_default_context(cafile=path)
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _get(url, timeout=15, limit=None):
     req = urllib.request.Request(url, headers={"User-Agent": "route-switcher-decky"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
         data = r.read() if limit is None else r.read(limit)
     return data
 
@@ -69,7 +87,8 @@ def check(plugin_dir, settings_dir, fetch=_get):
     except Exception as e:
         code = getattr(e, "code", None)
         msg = "GitHub rate limit reached, try later" if code in (403, 429) else "Could not reach GitHub"
-        return {**base, "ok": False, "message": msg}
+        logging.getLogger(__name__).error("update check failed: %s", e)
+        return {**base, "ok": False, "message": msg, "error": str(e)}
     asset, sums = None, None
     for a in rel.get("assets", []):
         n = a.get("name", "")
@@ -82,8 +101,9 @@ def check(plugin_dir, settings_dir, fetch=_get):
     ver = ASSET_RE.match(asset["name"]).group(1)
     try:
         sha = _parse_sums(fetch(sums["browser_download_url"], 15, 1 << 20).decode("utf-8", "replace")).get(asset["name"])
-    except Exception:
-        return {**base, "ok": False, "message": "Could not read checksums"}
+    except Exception as e:
+        logging.getLogger(__name__).error("checksum download failed: %s", e)
+        return {**base, "ok": False, "message": "Could not read checksums", "error": str(e)}
     if not sha:
         return {**base, "message": "Checksum missing for package"}
     url = asset["browser_download_url"]
@@ -114,6 +134,22 @@ def _safe_extract(zpath, dest):
     return root
 
 
+def _covers(copy, orig):
+    """True if every file still in orig exists in copy with the same size."""
+    if not os.path.isdir(copy):
+        return False
+    for root, _, files in os.walk(orig):
+        for f in files:
+            a = os.path.join(root, f)
+            b = os.path.join(copy, os.path.relpath(a, orig))
+            try:
+                if os.lstat(a).st_size != os.lstat(b).st_size:
+                    return False
+            except OSError:
+                return False
+    return True
+
+
 def apply(plugin_dir, settings_dir, fetch=_get, restart=None):
     info = check(plugin_dir, settings_dir, fetch)
     if not info["ok"]:
@@ -122,14 +158,15 @@ def apply(plugin_dir, settings_dir, fetch=_get, restart=None):
         return {"ok": True, "message": "Already up to date", "restarting": False}
     url, want = info["url"], info["sha256"]
     plugin_dir = os.path.realpath(plugin_dir)
-    # Keep staging and backup outside Decky's plugins folder so a stray copy
-    # is never loaded as a duplicate plugin.
+    # Staging and backup live in private temp dirs: outside Decky's plugins folder
+    # (no duplicate plugin) and not writable by the user while we run as root.
     os.makedirs(settings_dir, exist_ok=True)
-    work = os.path.join(settings_dir, ".update-stage")
-    backup = os.path.join(settings_dir, ".update-backup")
-    for leftover in (work, backup):
-        shutil.rmtree(leftover, ignore_errors=True)
-    os.makedirs(work)
+    for leftover in (".update-stage", ".update-backup"):  # used up to 0.0.3
+        shutil.rmtree(os.path.join(settings_dir, leftover), ignore_errors=True)
+    work = tempfile.mkdtemp()
+    holder = tempfile.mkdtemp()
+    backup = os.path.join(holder, "old")
+    keep_backup = False
     try:
         data = fetch(url, 60, 64 << 20)
         if hashlib.sha256(data).hexdigest() != want:
@@ -138,26 +175,41 @@ def apply(plugin_dir, settings_dir, fetch=_get, restart=None):
         with open(zpath, "wb") as fh:
             fh.write(data)
         new_root = _safe_extract(zpath, os.path.join(work, "x"))
-        shutil.move(plugin_dir, backup)
+        try:
+            shutil.move(plugin_dir, backup)
+        except Exception:
+            # Across filesystems this is copy+delete. Copy back only if the copy
+            # was complete; otherwise the original was never touched.
+            if _covers(backup, plugin_dir):
+                try:
+                    shutil.copytree(backup, plugin_dir, dirs_exist_ok=True)
+                except Exception:
+                    keep_backup = True
+                    raise
+            raise
         try:
             shutil.move(new_root, plugin_dir)
         except Exception:
+            keep_backup = True
             shutil.rmtree(plugin_dir, ignore_errors=True)
             shutil.move(backup, plugin_dir)
+            keep_backup = False
             raise
         try:
-            with open(os.path.join(settings_dir, HASH_FILE), "w") as fh:
-                fh.write(want)
+            write_text(os.path.join(settings_dir, HASH_FILE), want)
         except OSError:
             pass
-        shutil.rmtree(backup, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        if not keep_backup:
+            shutil.rmtree(holder, ignore_errors=True)
     (restart or schedule_restart)()
     return {"ok": True, "message": "Updated to %s, restarting" % info["latest"], "restarting": True}
 
 
 def schedule_restart():
+    # Decky's PyInstaller LD_LIBRARY_PATH breaks system binaries.
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
     subprocess.Popen(["sh", "-c", "sleep 2; systemctl restart plugin_loader"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+                     stderr=subprocess.DEVNULL, start_new_session=True, env=env)
